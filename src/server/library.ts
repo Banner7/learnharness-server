@@ -5,6 +5,7 @@ import { emit } from "../core/events.ts";
 import { getGraph } from "../core/graph.ts";
 import { detachSourceTraces, pruneDetachedNodes } from "../core/graph-deletion.ts";
 import { ModelsNotConfiguredError, ProviderKeyMissingError } from "../core/settings.ts";
+import { ExtractionStageUnavailableError } from "../agent/subagents/extraction.ts";
 import { vaultEntryState, type LibraryStatus, type MissingVaultNote } from "../core/vault-sync.ts";
 import { extraction } from "./chat-handler.ts";
 import { deleteSources, SourceDeletionError } from "./source-deletion.ts";
@@ -37,7 +38,9 @@ let manualRequested = false;
 let blocked: string | null = null;
 let extracting: NotesSource | null = null;
 const isSetupRefusal = (err: unknown): boolean =>
-	err instanceof ModelsNotConfiguredError || err instanceof ProviderKeyMissingError;
+	err instanceof ModelsNotConfiguredError
+	|| err instanceof ProviderKeyMissingError
+	|| err instanceof ExtractionStageUnavailableError;
 
 export function libraryStatus(): LibraryStatus {
 	const sources = followed();
