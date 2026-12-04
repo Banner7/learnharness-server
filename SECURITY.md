@@ -11,6 +11,8 @@ Report it through GitHub's private vulnerability reporting:
 
 Issues that also affect upstream LearnHarness should additionally be reported to [upstream](https://github.com/amosblomqvist/learnharness/security/advisories/new).
 
+Use the same private route for suspected malicious community plugins or security problems in the community catalog or installer. Include the plugin ID, author repository, and version if known. For ordinary plugin bugs, contact the author; for ordinary listing problems, use the catalog’s listing report link.
+
 A useful report includes:
 
 - the LearnHarness Server version and how it is deployed (image, reverse proxy);
@@ -42,7 +44,8 @@ In scope:
 - the API server and the Docker image;
 - the agent and its tools, including prompt injection from web pages, PDFs, or other content that leads to reading, changing, or sending your data;
 - rendered content such as demos, figures, and markdown;
-- the release pipeline.
+- the release pipeline;
+- the community catalog and installer, including suspicious or malicious catalog entries.
 
 Out of scope:
 
