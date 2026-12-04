@@ -85,7 +85,6 @@ function InstalledCommunityPlugins({ children }: { children: React.ReactNode }) 
 			</div>
 		</div>
 		{snapshot.conflicts.map(conflict => <p role="alert" key={conflict.id} className="break-words font-prose text-sm text-destructive">{conflict.error}</p>)}
-		<p className="font-prose text-sm text-muted-foreground">Community plugins are unreviewed and not sandboxed. Only enable plugins you trust.</p>
 		{children}
 	</div>;
 }
