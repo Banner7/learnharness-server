@@ -32,8 +32,10 @@ import {
 } from "react";
 import {
 	BUILTIN_THEMES,
+	DISCLOSURE_KINDS,
 	effectiveColors,
 	FACTORY_SETTINGS,
+	resolveExpandByDefault,
 	resolveTheme,
 	themeVars,
 	type AppearanceSettings,
@@ -42,6 +44,7 @@ import {
 	type ThemeColors,
 	type ThemeMode,
 } from "@/src/core";
+import { applyExpandByDefault } from "@/components/disclosure-store";
 
 /** The system dark preference Automatic follows. */
 const DARK_QUERY = "(prefers-color-scheme: dark)";
@@ -62,6 +65,7 @@ export function resolveAppearance(delta: AppearanceSettings | undefined) {
 			boldColor: delta?.mdRendering?.boldColor ?? f.mdRendering.boldColor,
 			italicColor: delta?.mdRendering?.italicColor ?? f.mdRendering.italicColor,
 		},
+		expandByDefault: resolveExpandByDefault(delta?.expandByDefault),
 	};
 }
 
@@ -238,6 +242,17 @@ export function AppearanceProvider({
 			appliedNamesRef.current.add(name);
 		}
 	}, [key, vars]);
+
+	// A changed Start expanded switch becomes the state of every block of
+	// its kind, replacing any keyboard toggle of that kind.
+	const expandByDefault = appearance.expandByDefault;
+	const appliedExpandRef = useRef(expandByDefault);
+	useEffect(() => {
+		for (const kind of DISCLOSURE_KINDS) {
+			if (expandByDefault[kind] !== appliedExpandRef.current[kind]) applyExpandByDefault(kind, expandByDefault[kind]);
+		}
+		appliedExpandRef.current = expandByDefault;
+	}, [expandByDefault]);
 
 	const refreshThemes = useCallback(async () => {
 		try {

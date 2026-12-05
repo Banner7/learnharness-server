@@ -121,7 +121,8 @@ import {
 	questionNeedsReveal,
 } from "@/src/core";
 import { ReadingThinkingField } from "@/components/reading-thinking";
-import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/thinking-block";
+import { toggleAllDisclosures } from "@/components/disclosure-store";
+import { useAppearance } from "@/components/settings/appearance";
 
 /** One width for everything: transcript, cards, and the bottom blob share this column. */
 /**
@@ -641,13 +642,17 @@ export function Chat({
 	// ⌘T (toggle-user-thinking, owner round 2026-10-07): set EVERY user
 	// thinking row to one state — transcript rows default open, so the
 	// first press collapses everything, the second re-expands.
+	const { expandByDefault } = useAppearance().appearance;
 	useEffect(() => {
-		const onToggle = () => {
-			if (isInteractionScopeEligible(sessionFindScopeRef.current, controller)) setAllUserThinkingOpen(!currentUserThinkingOpen());
+		const event = kbdEventForChat("toggle-user-thinking");
+		const onToggle = (request: Event) => {
+			if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller)) return;
+			request.preventDefault();
+			toggleAllDisclosures("userThinking", expandByDefault.userThinking);
 		};
-		window.addEventListener(kbdEventForChat("toggle-user-thinking"), onToggle);
-		return () => window.removeEventListener(kbdEventForChat("toggle-user-thinking"), onToggle);
-	}, [controller]);
+		window.addEventListener(event, onToggle);
+		return () => window.removeEventListener(event, onToggle);
+	}, [controller, expandByDefault]);
 	const applyReadingThinking = useCallback((v: string) => {
 		readingThinkingRef.current = v;
 	}, []);

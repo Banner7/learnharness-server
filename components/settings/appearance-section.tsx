@@ -34,10 +34,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
 	DEFAULT_THEME_ID,
+	DISCLOSURE_KINDS,
+	DISCLOSURES,
 	EXTRACTION_CHUNK_TOKENS_FLOOR,
 	resolveSettings,
 	THEME_COLOR_KEYS,
 	type AppearanceSettings,
+	type DisclosureKind,
 	type GraphSettings,
 	type ThemeColorKey,
 } from "@/src/core";
@@ -439,6 +442,24 @@ export function AppearanceSection({
 					}}
 				/>
 			</SettingsRow>
+		</>
+	);
+}
+
+export function StartExpandedSwitches({ onToggle }: { onToggle: (kind: DisclosureKind) => void }) {
+	const { appearance } = useAppearance();
+	return (
+		<>
+			<p className="mt-5 mb-2 text-xs uppercase tracking-widest text-muted-foreground">Start expanded</p>
+			{DISCLOSURE_KINDS.map((kind) => (
+				<SettingsRow key={kind} label={DISCLOSURES[kind].label} testid={`row-expand-${kind}`}>
+					<Toggle
+						checked={appearance.expandByDefault[kind]}
+						label={DISCLOSURES[kind].label}
+						onChange={() => onToggle(kind)}
+					/>
+				</SettingsRow>
+			))}
 		</>
 	);
 }
