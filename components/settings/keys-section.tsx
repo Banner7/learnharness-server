@@ -44,8 +44,9 @@ export function classifyKeys(
 	unknownRows: AuthKeyStatus[];
 } {
 	const byId = new Map(statuses.map((s) => [s.id, s]));
-	const isTool = (id: string) => TOOL_IDS.includes(id);
-	const providerEnv = new Set((providers ?? []).map((p) => p.envVar));
+	const isTool = (id: string) => (TOOL_IDS as readonly string[]).includes(id);
+	const providerEnv = new Set((providers ?? []).flatMap(({ envVar, legacyEnvVar }) =>
+		legacyEnvVar ? [envVar, legacyEnvVar] : [envVar]));
 	const synth = (id: string): AuthKeyStatus => ({
 		id,
 		info: null,
@@ -74,6 +75,10 @@ export function classifyKeys(
 export function providerKeyLabel(id: string, providers: readonly AuthProviderInfo[] | undefined): string | undefined {
 	const matches = providers?.filter((p) => p.envVar === id);
 	if (matches?.some((p) => p.id === "opencode") && matches.some((p) => p.id === "opencode-go")) return "OpenCode (Zen / Go)";
+	if (providers?.some((p) => p.legacyEnvVar === id)) {
+		if (id === "QWEN_TOKEN_PLAN_API_KEY") return "Qwen Token Plan";
+		if (id === "QWEN_TOKEN_PLAN_CN_API_KEY") return "Qwen Token Plan CN";
+	}
 	return matches?.[0]?.label;
 }
 

@@ -143,7 +143,7 @@ export function catalogProviders(): CatalogProvider[] {
 	return AUTH_PROVIDER_KEYS.map((p): CatalogProvider => ({
 		id: p.id,
 		envVar: p.envVar,
-		keyPresent: key(p.envVar) !== undefined,
+		keyPresent: key(p.envVar) !== undefined || (p.legacyEnvVar !== undefined && key(p.legacyEnvVar) !== undefined),
 	})).concat([
 		{ id: CLAUDE_CODE_PROVIDER, envVar: "", keyPresent: claudeCodeAvailable() },
 		...customProviderSummaries().map((p): CatalogProvider => ({ id: p.id, name: p.name, serverManaged: true, envVar: "", keyPresent: customProviderPresent(p.id) })),

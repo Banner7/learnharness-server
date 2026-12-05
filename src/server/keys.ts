@@ -96,7 +96,7 @@ export function initAuthEnv(): void {
 		// Provider env vars are managed names too (provider-keys interlude):
 		// an env-exported OPENAI_API_KEY with a file copy gets honest shadow
 		// semantics, exactly like the curated vars.
-		...AUTH_PROVIDER_KEYS.map((p) => p.envVar),
+		...AUTH_PROVIDER_ENV_VARS,
 		...customProviderEnvVars(),
 	]);
 	// Only key-shaped names are mirrored: the file must never set gate config
@@ -222,7 +222,9 @@ export function providerKeyPresent(provider: string): boolean {
 	// Consulted at admission, not inside already-running agent loops.
 	if (provider === CLAUDE_CODE_PROVIDER) return claudeCodeAvailable();
 	const info = AUTH_PROVIDER_KEYS.find((p) => p.id === provider);
-	return info ? keyValue(info.envVar) !== undefined : piModels().getProvider(provider) !== undefined;
+	return info
+		? keyValue(info.envVar) !== undefined || (info.legacyEnvVar !== undefined && keyValue(info.legacyEnvVar) !== undefined)
+		: piModels().getProvider(provider) !== undefined;
 }
 
 // Reflect the file into the env at first import (idempotent; the module is

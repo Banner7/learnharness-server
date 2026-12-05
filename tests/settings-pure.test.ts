@@ -21,8 +21,8 @@ import {
 	sectionedSegments,
 } from "../components/settings/agent-section.tsx";
 import { nextOverrides } from "../components/settings/keyboard-section.tsx";
-import { classifyKeys, keyStatusLine } from "../components/settings/keys-section.tsx";
-import type { AuthProviderInfo } from "../src/core/auth-keys.ts";
+import { classifyKeys, keyStatusLine, providerKeyLabel } from "../components/settings/keys-section.tsx";
+import { AUTH_PROVIDER_KEYS, type AuthProviderInfo } from "../src/core/auth-keys.ts";
 import type { AgentSettings, AuthKeyStatus, ModelsSettings } from "../src/core";
 import { resolveSettings, slotsConfigured } from "../src/core";
 import { setupStage } from "../components/setup-dialog.tsx";
@@ -305,6 +305,15 @@ describe("classifyKeys — the Keys section's two-group projection", () => {
 		]);
 		assert.ok(out.toolRows[0]!.present);
 		assert.ok(!out.toolRows[1]!.present);
+	});
+
+	it("stored Qwen regional keys stay in the provider group and keep their regional labels", () => {
+		const known = AUTH_PROVIDER_KEYS.filter(({ id }) => id.startsWith("qwen-token-plan"));
+		const regional = ["QWEN_TOKEN_PLAN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"];
+		const out = classifyKeys(regional.map((id) => synth(id, true)), known);
+		assert.deepEqual(out.providerRows.map(({ id }) => id), regional);
+		assert.deepEqual(out.unknownRows, []);
+		assert.deepEqual(regional.map((id) => providerKeyLabel(id, known)), ["Qwen Token Plan", "Qwen Token Plan CN"]);
 	});
 
 	it("unknown file vars surface read-only, out of the provider rows", () => {

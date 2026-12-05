@@ -20,7 +20,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AUTH_PROVIDER_KEYS } from "../src/core/auth-keys.ts";
+import { AUTH_PROVIDER_ENV_VARS, AUTH_PROVIDER_KEYS } from "../src/core/auth-keys.ts";
 import { builtinProviders } from "../node_modules/@earendil-works/pi-ai/dist/providers/all.js";
 import { findEnvKeys } from "../node_modules/@earendil-works/pi-ai/dist/env-api-keys.js";
 
@@ -46,26 +46,24 @@ const truthyEnv = new Proxy({} as Record<string, string>, {
 
 /** The truth, derived from pi-ai at test time. */
 function deriveProviders() {
-	const rows: Array<{ id: string; envVar: string; label: string }> = [];
+	const rows: Array<{ id: string; envVars: string[]; label: string }> = [];
 	for (const p of builtinProviders()) {
 		const keys = findEnvKeys(p.id, truthyEnv);
 		if (!keys || EXCLUDED_PROVIDERS.has(p.id)) continue;
-		const first = keys[0];
-		if (!first) continue; // unreachable with the truthy proxy — satisfies the checker
-		const envVar = p.id === "anthropic" ? "ANTHROPIC_API_KEY" : first;
-		rows.push({ id: p.id, envVar, label: p.name });
+		const envVars = p.id === "anthropic" ? keys.filter((key) => !ANTHROPIC_ALTERNATES.includes(key)) : keys;
+		rows.push({ id: p.id, envVars, label: p.name });
 	}
 	rows.sort((a, b) => a.id.localeCompare(b.id));
 	return rows;
 }
 
 describe("AUTH_PROVIDER_KEYS — the no-drift pin against pi-ai", () => {
-	it("is EXACTLY pi-ai's plain-key provider table (id, envVar, label), exclusions applied", () => {
+	it("is EXACTLY pi-ai's plain-key provider table, including fallback order, exclusions applied", () => {
 		const truth = deriveProviders();
 		const mine = [...AUTH_PROVIDER_KEYS].sort((a, b) => a.id.localeCompare(b.id));
 		assert.deepEqual(
-			mine.map((p) => [p.id, p.envVar, p.label]),
-			truth.map((p) => [p.id, p.envVar, p.label]),
+			mine.map(({ id, envVar, legacyEnvVar, label }) => ({ id, envVars: legacyEnvVar ? [envVar, legacyEnvVar] : [envVar], label })),
+			truth,
 			"pi-ai's provider env-key table changed — regenerate AUTH_PROVIDER_KEYS (src/core/auth-keys.ts) from the derivation in this test",
 		);
 	});
@@ -82,5 +80,10 @@ describe("AUTH_PROVIDER_KEYS — the no-drift pin against pi-ai", () => {
 		const row = AUTH_PROVIDER_KEYS.find((p) => p.id === "openrouter");
 		assert.ok(row);
 		assert.equal(row.envVar, "OPENROUTER_API_KEY");
+	});
+	it("AUTH_PROVIDER_ENV_VARS: exactly the table's distinct env vars", () => {
+		assert.deepEqual(AUTH_PROVIDER_ENV_VARS, new Set(deriveProviders().flatMap((p) => p.envVars)));
+		assert.ok(!AUTH_PROVIDER_ENV_VARS.has("OPENROUTER_API_KEYS"), "typo'd name is not one");
+		assert.ok(!AUTH_PROVIDER_ENV_VARS.has("DEEPGRAM_API_KEY"), "curated ≠ provider — separate surfaces");
 	});
 });
