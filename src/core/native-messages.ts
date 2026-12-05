@@ -978,21 +978,62 @@ export function endsInQuestionRecovery(record: readonly LhMessage[]): boolean {
 		(last.details as { questionRecovery?: unknown } | null)?.questionRecovery === true;
 }
 
+export type NativeInputCause = "learner" | "automatic" | "neutral" | "unrecognizable";
+/** Native causes only: flattened user roles, IDs' prefixes and prose confer no permission. */
+export function nativeInputCause(message: AgentMessage, history: readonly AgentMessage[]): NativeInputCause {
+	if (message.role === "user") return "learner";
+	if (message.role === "system" || message.role === "assistant") return "neutral";
+	if (message.role === "custom") {
+		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
+		if (["practice-thinking", "plugin-problem-submission", "practice-next"].includes(message.customType)) return "learner";
+		return ["graph-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told"].includes(message.customType) ? "neutral" : "unrecognizable";
+	}
+	if (message.role === "toolResult") {
+		const pluginAnswer = readPluginQuestionAnswer(message.details);
+		if (pluginAnswer) {
+			return pluginQuestionCallsOf(history as readonly LhMessage[]).some(call => call.annotation.status === "posed" && pluginQuestionResultMatches(message as LhMessage, call.occurrence, call.annotation)) ? "learner" : "unrecognizable";
+		}
+		if (readPluginQuestionCancellation(message.details)) return "neutral";
+		if (message.isError && (message.details as { questionRecovery?: unknown } | null)?.questionRecovery === true) {
+			return questionCallsOf(history as readonly LhMessage[]).some(call => call.status === "malformed" && call.toolCallId === message.toolCallId && call.tool === message.toolName) ? "learner" : "unrecognizable";
+		}
+		if (!(QUESTION_TOOLS as readonly string[]).includes(message.toolName) || message.isError || message.details == null || (message.details as { dismissed?: boolean }).dismissed) return "neutral";
+		const details = message.details as Partial<QuestionAnswerData>;
+		if (!["quiz", "ask", "explain"].includes(details.kind ?? "") || typeof details.questionText !== "string" || typeof details.dontKnow !== "boolean" || !Array.isArray(details.answers) || typeof details.answeredAt !== "string") return "unrecognizable";
+		const calls = history.flatMap((m) => m.role === "assistant" ? m.content.filter((b) => b.type === "toolCall" && b.id === message.toolCallId) : []);
+		return calls.length === 1 && calls[0]?.type === "toolCall" && calls[0].name === message.toolName ? "learner" : "unrecognizable";
+	}
+	return "unrecognizable";
+}
+
+// The trailing results batch (contiguous by construction — the agent
+// appends its batch; the question gate keeps a quiz call and its
+// learner answer adjacent).
+function trailingToolResultStart(messages: readonly LhMessage[]): number | undefined {
+	if (messages.at(-1)?.role !== "toolResult") return undefined;
+	let start = messages.length - 1;
+	while (start > 0 && messages[start - 1]?.role === "toolResult") start--;
+	return start;
+}
+
+/** A clean conclusion at the tail owes the server's handoff, not an
+ * automatic client continuation. A later learner answer still owes its
+ * reaction, and a delivered handoff or subsequent turn ends this tail. */
+export function probeHandoffOwed(record: readonly LhMessage[]): boolean {
+	const messages = tailIgnoringSideQuestions(record);
+	const start = trailingToolResultStart(messages);
+	if (start === undefined || messages[start - 1]?.role !== "assistant") return false;
+	const concludedIds = probeDoneResultIds(messages.slice(start - 1));
+	if (!concludedIds.size) return false;
+	const concludedAt = messages.findLastIndex(message => concludedIds.has(message.id));
+	return !messages.slice(concludedAt + 1).some((message, index) =>
+		nativeInputCause(message, messages.slice(0, concludedAt + 1 + index)) === "learner");
+}
 export function needsContinuation(record: readonly LhMessage[]): boolean {
 	const messages = tailIgnoringSideQuestions(record);
 	if (pluginQuestionCallsOf(messages).some(call => call.status === "answerable" || call.status === "unreadable")) return false;
-	const last = messages[messages.length - 1];
-	if (!last || (last as { role?: string }).role !== "toolResult") return false;
-	// The trailing results batch (contiguous by construction — the agent
-	// appends its batch; the question gate keeps a quiz call and its
-	// learner answer adjacent).
-	let start = messages.length - 1;
-	while (
-		start > 0 &&
-		(messages[start - 1] as { role?: string } | undefined)?.role === "toolResult"
-	) {
-		start--;
-	}
+	const start = trailingToolResultStart(messages);
+	if (start === undefined) return false;
 	// The dismissal rule (A2 + owner ruling 2026-10-03, round-1 incident):
 	// the batch's LAST resolution decides. Ending on a dismissal = the
 	// user signaled STOP — no wake, no reaction owed now; the answers'
@@ -1008,6 +1049,7 @@ export function needsContinuation(record: readonly LhMessage[]): boolean {
 	const content = (owner as { content?: unknown }).content;
 	if (!Array.isArray(content)) return false;
 	const results = messages.slice(start) as ToolResultMessage[];
+	if (probeHandoffOwed(messages)) return false;
 	// PRACTICE (owner design, 2026-10-04): a batch acking a problem POSE
 	// owes nothing — terminate:true ended that turn DELIBERATELY (the
 	// learner's next thinking submission is the next turn), and unlike a
