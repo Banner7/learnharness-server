@@ -10,7 +10,7 @@ import {
 	type StreamFunction,
 	type Usage,
 } from "@earendil-works/pi-ai";
-import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
+import { customProviderIds } from "./custom-providers.ts";
 import { PATHS } from "../../config.ts";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "./models.ts";
 import { effectivePromptSegments } from "./prompt-segments.ts";
@@ -230,8 +230,8 @@ function isEmptyLengthResponse(message: AssistantMessage): boolean {
 function emptyLengthErrorMessage(model: Model<Api>): string {
 	// The engine's model metadata is not necessarily the limit used by the
 	// provider for this call (custom endpoint pins can change mid-run).
-	const customGuidance = model.provider === CUSTOM_PROVIDER.id
-		? " Check the model's maximum output in Settings → Providers → Custom endpoint."
+	const customGuidance = customProviderIds().includes(model.provider)
+		? " Check the model's maxTokens in the server config file's customProviders entry."
 		: "";
 	return `The model hit an output limit before this response produced a reply. Lower the thinking level if supported.${customGuidance} If Retry isn't available, send a new message to continue.`;
 }

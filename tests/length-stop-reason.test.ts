@@ -21,14 +21,16 @@ import {
 import { Type } from "typebox";
 import type { AgentBuildOptions, TeachingAgent } from "../src/agent/teacher-agent.ts";
 import type { PiEngine } from "../src/agent/models.ts";
-import { CUSTOM_PROVIDER } from "../src/core/auth-keys.ts";
+import { writeServerConfig } from "./helpers/server-config.ts";
 
 assert.equal(process.env.NODE_ENV, "test", "Run with NODE_ENV=test; these tests must not invoke real providers.");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-length-stop-reason-"));
 process.env.LH_DATA_DIR = path.join(scratch, "data");
 process.env.LH_AUTH_FILE = path.join(scratch, "auth.json");
+process.env.LH_CONFIG_FILE = path.join(scratch, "config.json");
 process.env.OPENROUTER_API_KEY = "test-key-presence-gate";
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
+fs.writeFileSync(process.env.LH_CONFIG_FILE, "{}");
 
 const { SessionModel } = await import("../components/session-core.ts");
 const { createPracticeAgent, createProberAgent, createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
@@ -37,6 +39,7 @@ const { runningTurn } = await import("../src/server/turn-runs.ts");
 const { chatStore } = await import("../src/store/chats.ts");
 const { jobStore } = await import("../src/store/jobs.ts");
 const { endsInFailedTurn, failedResponseAtEnd } = await import("../src/core/input-events.ts");
+await import("../src/store/config.ts");
 
 after(() => {
 	fs.rmSync(scratch, { recursive: true, force: true });
@@ -184,18 +187,29 @@ describe("empty length-truncated foreground turns (issue #642)", () => {
 	});
 
 	it("points to custom-endpoint output settings without claiming the exact token limit", async () => {
-		const { engine } = scripted(
-			[() => fauxAssistantMessage([fauxThinking("Thinking until 4096 tokens...")], { stopReason: "length" })],
-			{ provider: CUSTOM_PROVIDER.id, maxTokens: 4096 },
-		);
-		const chat = createConfiguredChat("Test: custom provider length stop");
+		writeServerConfig({
+			customProviders: [{
+				id: "local-custom",
+				baseUrl: "http://localhost:11434/v1",
+				models: [{ id: "custom-model", contextWindow: 8192, maxTokens: 4096 }],
+			}],
+		});
+		try {
+			const { engine } = scripted(
+				[() => fauxAssistantMessage([fauxThinking("Thinking until 4096 tokens...")], { stopReason: "length" })],
+				{ provider: "local-custom", maxTokens: 4096 },
+			);
+			const chat = createConfiguredChat("Test: custom provider length stop");
 
-		assert.equal((await turn(engine, chat.id, { type: "text", text: "plan" })).status, 200);
-		const last = chatStore.getChat(chat.id)!.messages.at(-1);
-		assert.equal(last?.role, "assistant");
-		assert.equal(last.stopReason, "error");
-		assert.equal(last.errorMessage, "The model hit an output limit before this response produced a reply. Lower the thinking level if supported. Check the model's maximum output in Settings → Providers → Custom endpoint. If Retry isn't available, send a new message to continue.");
-		assert.equal(endsInFailedTurn(chatStore.getChat(chat.id)!.messages), true);
+			assert.equal((await turn(engine, chat.id, { type: "text", text: "plan" })).status, 200);
+			const last = chatStore.getChat(chat.id)!.messages.at(-1);
+			assert.equal(last?.role, "assistant");
+			assert.equal(last.stopReason, "error");
+			assert.equal(last.errorMessage, "The model hit an output limit before this response produced a reply. Lower the thinking level if supported. Check the model's maxTokens in the server config file's customProviders entry. If Retry isn't available, send a new message to continue.");
+			assert.equal(endsInFailedTurn(chatStore.getChat(chat.id)!.messages), true);
+		} finally {
+			writeServerConfig({});
+		}
 	});
 
 	it("preserves partial visible text when stopReason is length", async () => {
