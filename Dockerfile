@@ -33,7 +33,8 @@ RUN --mount=type=cache,target=/root/.npm npm run plugins:setup -- --ci-only --co
 #                        authoring ZIP once into standalone/public/)
 COPY . .
 RUN --mount=type=cache,target=/app/.next/cache \
-    npm run plugins:build-core \
+    npm run plugins:setup -- --sdk-only --core-only \
+    && npm run plugins:build-core \
     && npx next build \
     && node scripts/build-server.mjs
 
