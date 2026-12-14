@@ -13,6 +13,7 @@ import type { SelectionAction } from "./selection-toolbar";
 import type { SideThreadAnchor, SideThreadOpenArgs, SideThreadState } from "./use-side-thread";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
+import { useMediaQuery } from "./use-media-query";
 
 /** Ask always opens the selected teaching segment's ONE conversation. Cite
  * is an independent action that inserts a chip into the main/thinking field. */
@@ -33,18 +34,10 @@ export function createSideQuestionActions({ open }: { open: (args: SideThreadOpe
  *  sheet (full width, bottom edge, no drag or resize). */
 const WIDE_QUERY = "(min-width: 900px)";
 
-/** True from WIDE_QUERY up (the floating window and the docked panel). */
-export function useWideSideThread(): boolean {
-	const [wide, setWide] = useState(true);
-	useEffect(() => {
-		const query = window.matchMedia?.(WIDE_QUERY);
-		if (!query) return;
-		const sync = () => setWide(query.matches);
-		sync();
-		query.addEventListener("change", sync);
-		return () => query.removeEventListener("change", sync);
-	}, []);
-	return wide;
+/** True from WIDE_QUERY up (the floating window and the docked panel),
+ *  or undefined during SSR/hydration before the viewport is measured. */
+export function useWideSideThread(): boolean | undefined {
+	return useMediaQuery(WIDE_QUERY, undefined);
 }
 
 export function sideThreadPlaceholder(state: SideThreadState): string {
@@ -197,9 +190,10 @@ const RESIZE_HANDLES: { edge: SideThreadResizeEdge; className: string }[] = [
  * Below WIDE_QUERY it is a full-width bottom sheet instead (phone wave).
  * Render as native session content, not a body portal: whole-session surfaces
  * must cover/inactivate this companion without closing it or losing its draft. */
-export function SideThreadPopover({ state, chatId, composer, ...handlers }: { state: SideThreadState; chatId: string; composer: () => HTMLElement | null } & SideThreadHandlers) {
+export function SideThreadPopover({ state, chatId, composer, wide: wideProp, ...handlers }: { state: SideThreadState; chatId: string; composer: () => HTMLElement | null; wide?: boolean } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
-	const wide = useWideSideThread();
+	const measuredWide = useWideSideThread();
+	const wide = wideProp ?? measuredWide;
 	const boxRef = useRef<HTMLDivElement>(null);
 	const [placement, setPlacement] = useState<SideThreadPlacement | null>(null);
 	const [frame, setFrame] = useState<SideThreadFrame | null>(null);
@@ -253,6 +247,7 @@ export function SideThreadPopover({ state, chatId, composer, ...handlers }: { st
 		event.preventDefault(); const start = currentFrame(); const origin = { x: event.clientX, y: event.clientY }; setFrame(start);
 		track(event, (move) => setFrame(resizeSideThread(start, edge, { x: move.clientX - origin.x, y: move.clientY - origin.y }, sideThreadViewport())));
 	};
+	if (wide === undefined) return null;
 	if (!wide) {
 		return <div ref={boxRef} role="dialog" aria-label="Side question" data-testid="side-thread-popover" data-side-sheet=""
 			style={{ position: "fixed", zIndex: 60, left: 0, right: 0, bottom: 0, maxHeight: "70dvh",

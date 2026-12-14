@@ -247,4 +247,11 @@ describe("sanitizeUserSettings", () => {
 			"sideQuestion",
 		]);
 	});
+
+	it("strips legacy dictation block via DEAD_SETTINGS_KEYS (D3)", () => {
+		const out = sanitizeUserSettings({ version: 1, dictation: { enabled: true }, customFutureKey: "keep" });
+		assert.ok(out);
+		assert.equal("dictation" in out, false);
+		assert.equal((out as Record<string, unknown>).customFutureKey, "keep");
+	});
 });

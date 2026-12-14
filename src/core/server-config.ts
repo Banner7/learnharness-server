@@ -49,6 +49,7 @@ const customProvider = z.object({
 	}, "must be HTTPS (plain HTTP only for loopback, private IPv4, single-label or host.docker.internal hosts) without user info, query or fragment"),
 	apiKey: secret.optional(),
 	headers: z.record(z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/), secret).default({}),
+	concurrency: z.number().int().positive().max(32).optional(),
 	models: z.array(z.object({
 		id: z.string().min(1), name: z.string().min(1).optional(),
 		contextWindow: z.number().int().positive(), maxTokens: z.number().int().positive(),

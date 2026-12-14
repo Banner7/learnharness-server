@@ -51,7 +51,7 @@ if (!fs.existsSync(path.join(SOURCE_STANDALONE, "server.js"))) {
 	process.exit(1);
 }
 
-/** A free TCP port (listen(0) → the kernel assigns one) — mirrors main.cjs. */
+/** A free TCP port (listen(0) → the kernel assigns one). */
 function freePort() {
 	return new Promise((resolve, reject) => {
 		const srv = net.createServer();

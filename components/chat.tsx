@@ -2101,7 +2101,7 @@ export function Chat({
 					}}
 				/>
 				</Conversation>
-				{sideThread.state?.mode === "panel" && sideWide && (
+				{sideThread.state?.mode === "panel" && sideWide === true && (
 					<SideThreadPanel>
 						<SideThreadBody
 							key={sideThread.state.threadId}
@@ -2122,10 +2122,11 @@ export function Chat({
 
 				{/* Below the wide breakpoint a docked conversation shows as the
 				    popover's phone sheet: there is no room for the panel. */}
-				{(sideThread.state?.mode === "popover" || (sideThread.state?.mode === "panel" && !sideWide)) && (
+				{(sideThread.state?.mode === "popover" || (sideThread.state?.mode === "panel" && sideWide === false)) && (
 					<SideThreadPopover
 						state={sideThread.state}
 						chatId={chatId}
+						wide={sideWide}
 						draft={sideThread.draftFor(sideThread.state.threadId)}
 						readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}
 						onDraftChange={sideThread.saveDraft.bind(null, sideThread.state.threadId)}

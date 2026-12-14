@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { NotesSource } from "../core/contracts.ts";
 import { emit } from "../core/events.ts";
 import {
 	parseLibrarySettings, parseVaultExclude, reconcileVault, vaultPathExcluded,
@@ -49,13 +50,27 @@ export function libraryPreferences(): { autoExtract: boolean; exclude: string[] 
  * its writes run in one synchronous stretch so no extraction write
  * interleaves between reading and writing the source map.
  */
-/** Content hashes from earlier scans, keyed by vault-relative path. A note
- *  whose size, mtime and inode are unchanged keeps its hash without being
- *  read again; entries not seen in a scan are pruned, so the map stays
- *  bounded by the vault. */
-const hashCache = new Map<string, { size: number; mtimeMs: number; ino: number; hash: string }>();
+/** Content hashes from earlier scans, keyed by vault-relative path, plus
+ *  in-flight scan coordination. Anchored on globalThis so instrumentation.ts
+ *  and API route bundles share one coordination domain. */
+interface VaultState {
+	hashCache: Map<string, { size: number; mtimeMs: number; ino: number; hash: string }>;
+	scanning: Promise<VaultReconcile | null> | null;
+	rescan: boolean;
+}
+
+const VAULT_STATE_KEY = Symbol.for("lh.vaultState");
+function vaultState(): VaultState {
+	const g = globalThis as typeof globalThis & { [VAULT_STATE_KEY]?: VaultState };
+	return g[VAULT_STATE_KEY] ??= {
+		hashCache: new Map(),
+		scanning: null,
+		rescan: false,
+	};
+}
 
 async function walk(root: string, dir: string, exclude: readonly string[], out: VaultFile[]): Promise<void> {
+	const { hashCache } = vaultState();
 	let entries: fs.Dirent[];
 	try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
 	catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return; throw err; }
@@ -102,17 +117,14 @@ async function walk(root: string, dir: string, exclude: readonly string[], out: 
 	}
 }
 
-let scanning: Promise<VaultReconcile | null> | null = null;
-let rescan = false;
-
 /** The walk never enters skipped paths, so stat each followed skip-listed
- * note to tell "on the skip list" from "gone". Runs before the synchronous
- * reconcile stretch; a source minted meanwhile is checked on the next scan. */
-async function goneSkippedNotes(root: string, exclude: readonly string[]): Promise<Set<string>> {
+ * note to tell "on the skip list" from "gone". */
+async function goneSkippedNotes(sources: Iterable<NotesSource>, root: string, exclude: readonly string[]): Promise<Set<string>> {
 	const gone = new Set<string>();
-	for (const source of stores.graphStore.readSources()) {
-		const rel = source.vault?.path;
-		if (!rel || !vaultPathExcluded(rel, exclude)) continue;
+	for (const source of sources) {
+		if (!source.vault) continue;
+		const rel = source.vault.path;
+		if (!vaultPathExcluded(rel, exclude)) continue;
 		try { await fs.promises.lstat(path.join(root, rel)); }
 		catch (err) {
 			const code = (err as NodeJS.ErrnoException).code;
@@ -125,16 +137,15 @@ async function goneSkippedNotes(root: string, exclude: readonly string[]): Promi
 async function scanOnce(root: string): Promise<VaultReconcile | null> {
 	try {
 		await fs.promises.access(root, fs.constants.R_OK);
+		const { hashCache } = vaultState();
 		const exclude = libraryPreferences().exclude;
 		const files: VaultFile[] = [];
 		await walk(root, root, exclude, files);
 		const seen = new Set(files.map((file) => file.path));
 		for (const rel of hashCache.keys()) if (!seen.has(rel)) hashCache.delete(rel);
 		files.sort((a, b) => a.path.localeCompare(b.path));
-		const absent = await goneSkippedNotes(root, exclude);
-		// Read again after the awaits above: from here to the write is one
-		// synchronous stretch, so no extraction write can slip in between.
 		const before = new Map(stores.graphStore.readSources().map((s) => [s.id, s]));
+		const absent = await goneSkippedNotes(before.values(), root, exclude);
 		const result = reconcileVault([...before.values()], files, new Date().toISOString(),
 			() => `src_${randomBytes(6).toString("hex")}`, exclude, absent);
 		stores.graphStore.upsertSources(result.upserts);
@@ -163,15 +174,17 @@ async function scanOnce(root: string): Promise<VaultReconcile | null> {
 export function syncVault(): Promise<VaultReconcile | null> {
 	const root = VAULT_DIR;
 	if (!root) return Promise.resolve(null);
-	if (scanning) { rescan = true; return scanning; }
-	scanning = (async () => {
+	const state = vaultState();
+	if (state.scanning) { state.rescan = true; return state.scanning; }
+	state.scanning = (async () => {
 		try {
 			let result = await scanOnce(root);
-			while (rescan) { rescan = false; result = await scanOnce(root); }
+			while (state.rescan) { state.rescan = false; result = await scanOnce(root); }
 			return result;
 		} finally {
-			scanning = null;
+			state.scanning = null;
+			state.rescan = false;
 		}
 	})();
-	return scanning;
+	return state.scanning;
 }

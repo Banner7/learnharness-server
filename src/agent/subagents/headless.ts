@@ -172,7 +172,7 @@ async function withBrowserPage<T>(fn: (page: import("puppeteer-core").Page) => P
 
 // ─── Isolated page loading ───────────────────────────────────────────────────
 // Demo HTML is model output, so it is untrusted.
-// They load in memory on about:blank, which gives the document an opaque
+// Demo pages load in memory on about:blank, which gives the document an opaque
 // origin like the learner's sandboxed iframe. A file:// document could read
 // any local file. As a second layer, requests for any other scheme (file:
 // included) are aborted while the page is loaded, and so are web requests to
@@ -198,13 +198,14 @@ function privateIpv4(host: string): boolean | undefined {
 }
 
 /** True for hosts on the server's own networks (pure; exported for tests).
- *  IPv6 literals are refused unless global unicast (2000::/3), which
- *  excludes ::1, ::, IPv4-mapped, link-local fe80::/10 and unique-local
- *  fc00::/7. Names: single-label (Docker services, localhost), *.internal
+ *  IPv6 literals are refused unless global unicast (2000::/3, excluding
+ *  6to4 2002::/16 which embeds an IPv4 address), which excludes ::1, ::,
+ *  IPv4-mapped, link-local fe80::/10 and unique-local fc00::/7. Names:
+ *  single-label (Docker services, localhost), *.internal
  *  (host.docker.internal), *.local, *.localhost and *.ts.net. */
 export function isPrivateNetworkHost(hostname: string): boolean {
 	const host = hostname.toLowerCase().replace(/\.$/, "");
-	if (host.startsWith("[")) return !/^\[[23][0-9a-f]{0,3}:/.test(host);
+	if (host.startsWith("[")) return !/^\[[23][0-9a-f]{3}:/.test(host) || host.startsWith("[2002:");
 	const ipv4 = privateIpv4(host);
 	if (ipv4 !== undefined) return ipv4;
 	return !host.includes(".") || /\.(?:internal|local|localhost|ts\.net)$/.test(host);

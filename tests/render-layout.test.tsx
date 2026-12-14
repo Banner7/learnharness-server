@@ -64,6 +64,17 @@ describe("first paint follows the theme", () => {
 		const out = html();
 		assert.match(out, /<html class="light"/);
 	});
+
+	it("readThemeBoot computes Automatic light/dark vars and themeColor consistently", () => {
+		writeSettingsRecord({ version: 1, appearance: { theme: "automatic" } });
+		const first = readThemeBoot();
+		const second = readThemeBoot();
+		assert.deepEqual(first, second);
+		assert.ok(first.auto?.light["--background"]);
+		assert.ok(first.auto?.dark["--background"]);
+		assert.equal(first.themeColor.light, first.auto?.light["--background"]);
+		assert.equal(first.themeColor.dark, first.auto?.dark["--background"]);
+	});
 });
 
 describe("status chrome speaks the theme tokens", () => {

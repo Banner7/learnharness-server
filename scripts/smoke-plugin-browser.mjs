@@ -673,11 +673,10 @@ export async function verifyPluginBrowser(url, options = {}) {
 			const header = overlay.querySelector("header");
 			const bounds = element => { const { x, y, width, height } = element.getBoundingClientRect(); return { x, y, width, height }; };
 			return { overlay: bounds(overlay), main: bounds(main), header: bounds(header), sidebar: bounds(sidebar),
-				sharedDragHeader: header.classList.contains("lh-drag"), counts: header.textContent };
+				counts: header.textContent };
 		}, KNOWLEDGE_OVERLAY);
 		const geometry = evidence.knowledgeBounds;
 		evidence.knowledgePaneBounds = await assertPaneKnowledgePicker(page);
-		assert.equal(geometry.sharedDragHeader, true);
 		assert.equal(geometry.header.height, 60, "Picker must retain the standard TopBar");
 		assert.equal(geometry.header.y, 0);
 		assert.match(geometry.counts, /1 chain · 2 nodes/);

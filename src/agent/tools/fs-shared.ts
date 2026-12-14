@@ -95,8 +95,17 @@ const ATOMIC_TEMP_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3
 
 const LEGACY_CREDENTIAL_FILES = ["auth.json", ...SUBSCRIPTION_FILES];
 
-function credentialFiles(configFile: string): string[] {
-	return [configFile, ...LEGACY_CREDENTIAL_FILES.map((name) => path.join(/* turbopackIgnore: true */ path.dirname(configFile), name))];
+function computeCredentialFiles(configFile: string): string[] {
+	const dir = path.dirname(configFile);
+	return [configFile, ...LEGACY_CREDENTIAL_FILES.map((name) => path.join(/* turbopackIgnore: true */ dir, name))];
+}
+
+const DEFAULT_CREDENTIAL_FILES: readonly string[] = computeCredentialFiles(CONFIG_FILE);
+const DEFAULT_CONFIG_DIR = path.dirname(CONFIG_FILE);
+const DEFAULT_CONFIG_BASENAME = path.basename(comparisonPath(CONFIG_FILE));
+
+function credentialFiles(configFile: string): readonly string[] {
+	return configFile === CONFIG_FILE ? DEFAULT_CREDENTIAL_FILES : computeCredentialFiles(configFile);
 }
 
 function isCredentialTemp(absolute: string, directory: string, configBasename: string): boolean {
@@ -113,10 +122,18 @@ function isCredentialTemp(absolute: string, directory: string, configBasename: s
  *  and kernel state. Provider secrets reach the process as environment
  *  variables (never a mounted env file); the config file itself is denied
  *  below, by name and by realpath. */
-function protectedDirectories(): string[] {
-	const dirs: string[] = [];
-	if (process.env.CLAUDE_CONFIG_DIR) dirs.push(path.resolve(/* turbopackIgnore: true */ process.env.CLAUDE_CONFIG_DIR));
-	if (process.platform === "linux") dirs.push("/proc", "/sys");
+const PLATFORM_PROTECTED_DIRS: readonly string[] = process.platform === "linux" ? ["/proc", "/sys"] : [];
+let cachedProtectedDirs: { claudeConfigDir: string | undefined; dirs: readonly string[] } | undefined;
+
+function protectedDirectories(): readonly string[] {
+	const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+	if (cachedProtectedDirs && cachedProtectedDirs.claudeConfigDir === claudeConfigDir) {
+		return cachedProtectedDirs.dirs;
+	}
+	const dirs = claudeConfigDir
+		? [path.resolve(/* turbopackIgnore: true */ claudeConfigDir), ...PLATFORM_PROTECTED_DIRS]
+		: PLATFORM_PROTECTED_DIRS;
+	cachedProtectedDirs = { claudeConfigDir, dirs };
 	return dirs;
 }
 
@@ -125,11 +142,13 @@ function protectedDirectories(): string[] {
  *  Only credentials are app-private denials: learning data remains readable. */
 export function isSensitivePath(absolute: string, home: string = os.homedir(), configFile: string = CONFIG_FILE): boolean {
 	const file = comparisonPath(absolute);
+	const configDir = configFile === CONFIG_FILE ? DEFAULT_CONFIG_DIR : path.dirname(configFile);
+	const configBasename = configFile === CONFIG_FILE ? DEFAULT_CONFIG_BASENAME : path.basename(comparisonPath(configFile));
 	return ENV_FILE.test(path.basename(file)) ||
 		SENSITIVE_HOME_PATHS.some((p) => isWithin(file, path.join(home, p), true)) ||
 		protectedDirectories().some((p) => isWithin(file, p)) ||
 		credentialFiles(configFile).some((p) => isWithin(file, p)) ||
-		isCredentialTemp(file, path.dirname(configFile), path.basename(comparisonPath(configFile)));
+		isCredentialTemp(file, configDir, configBasename);
 }
 
 /** An unrelated inaccessible/broken protected root must not break ordinary
@@ -258,6 +277,32 @@ export function expandBraces(pattern: string): string[] {
 	return alts;
 }
 
+const GLOB_CACHE_MAX = 128;
+type CompiledGlobAlt = { basename: boolean; match: (value: string) => boolean };
+const globCache = new Map<string, readonly CompiledGlobAlt[]>();
+
+function compiledGlobAlts(pattern: string): readonly CompiledGlobAlt[] {
+	const cached = globCache.get(pattern);
+	if (cached) return cached;
+	const compiled: CompiledGlobAlt[] = expandBraces(pattern).map((alt) => {
+		if (!alt.includes("/")) {
+			return { basename: true, match: globMatcher(alt) };
+		}
+		let effective = alt;
+		if (!effective.startsWith("/") && !effective.startsWith("**/") && effective !== "**") {
+			effective = `**/${effective}`;
+		}
+		if (effective.startsWith("/")) effective = effective.slice(1);
+		return { basename: false, match: globMatcher(effective) };
+	});
+	if (globCache.size >= GLOB_CACHE_MAX) {
+		const oldest = globCache.keys().next().value;
+		if (oldest !== undefined) globCache.delete(oldest);
+	}
+	globCache.set(pattern, compiled);
+	return compiled;
+}
+
 /**
  * pi/fd's matching rule: a pattern with no slash matches against the
  * BASENAME at any depth; one with a slash matches the relative path, with
@@ -268,17 +313,8 @@ export function expandBraces(pattern: string): string[] {
 export function matchGlob(relativePath: string, pattern: string): boolean {
 	const posix = relativePath.split(path.sep).join("/");
 	const basename = posix.split("/").pop() ?? posix;
-	for (const alt of expandBraces(pattern)) {
-		if (!alt.includes("/")) {
-			if (globMatcher(alt)(basename)) return true;
-		} else {
-			let effective = alt;
-			if (!effective.startsWith("/") && !effective.startsWith("**/") && effective !== "**") {
-				effective = `**/${effective}`;
-			}
-			if (effective.startsWith("/")) effective = effective.slice(1);
-			if (globMatcher(effective)(posix)) return true;
-		}
+	for (const alt of compiledGlobAlts(pattern)) {
+		if (alt.match(alt.basename ? basename : posix)) return true;
 	}
 	return false;
 }

@@ -78,6 +78,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			suppressHydrationWarning
 		>
 			<head>
+				<link rel="preload" href="/fonts/cmunrm.woff" as="font" type="font/woff" crossOrigin="anonymous" />
 				{auto ? (
 					<>
 						<style

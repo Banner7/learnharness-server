@@ -37,8 +37,11 @@ if (!exists(staticFrom)) {
 	process.exit(1);
 }
 copyTree(staticFrom, staticTo);
-if (exists(path.join(ROOT, "public"))) {
-	copyTree(path.join(ROOT, "public"), path.join(STANDALONE, "public"));
+const publicFrom = path.join(ROOT, "public");
+const publicTo = path.join(STANDALONE, "public");
+fs.rmSync(publicTo, { recursive: true, force: true });
+if (exists(publicFrom)) {
+	copyTree(publicFrom, publicTo);
 }
 
 // 2) Safety: the repo's real data/ must NEVER ride along in the bundle.
@@ -95,16 +98,44 @@ try {
 // Ship the complete portable skill plus its static ZIP; no application toolchain.
 buildPluginAuthoring({ root: ROOT, standalone: true });
 
-// 2c) Payload curation (2026-10-11): the trace sweep can copy repo-root
-// plugins/ (authoring sources/tests) and dist/. Neither belongs in the
-// server. Remove ONLY these standalone-root paths AFTER tracing — excluding
-// a generic dist/** earlier broke pi-ai / pi-agent-core's runtime dist/.
+// 2c) Payload curation: the trace sweep can copy repo-root build/dev trees
+// (plugins/, dist/, tests/, docs/, examples/, skills/, deploy/, lockfiles,
+// root *.md, etc.) and buildPluginAuthoring writes standalone/plugin-authoring/
+// alongside public/plugin-authoring/learnharness-plugins.zip. Neither belongs
+// in the runtime server. Remove ONLY these standalone-root paths AFTER tracing —
+// excluding a generic dist/** earlier broke pi-ai / pi-agent-core's runtime dist/.
 // Never touch ROOT/dist; native canvas/resvg packages stay untouched.
-for (const extra of ["plugins", "dist"]) {
+for (const extra of [
+	"plugins",
+	"dist",
+	"tests",
+	"docs",
+	"examples",
+	"skills",
+	"deploy",
+	"plugin-authoring",
+	"package-lock.json",
+	"tsconfig.tsbuildinfo",
+]) {
 	const target = path.join(STANDALONE, extra);
 	if (exists(target)) {
 		fs.rmSync(target, { recursive: true, force: true });
 		console.log(`[build-server] removed build-only payload: ${extra}`);
+	}
+}
+for (const entry of fs.readdirSync(STANDALONE, { withFileTypes: true })) {
+	if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+		fs.rmSync(path.join(STANDALONE, entry.name), { force: true });
+		console.log(`[build-server] removed build-only payload: ${entry.name}`);
+	}
+}
+const standaloneScripts = path.join(STANDALONE, "scripts");
+if (exists(standaloneScripts)) {
+	for (const entry of fs.readdirSync(standaloneScripts)) {
+		if (entry !== "plugin-loader.cjs") {
+			fs.rmSync(path.join(standaloneScripts, entry), { recursive: true, force: true });
+			console.log(`[build-server] removed build-only payload: scripts/${entry}`);
+		}
 	}
 }
 

@@ -13,10 +13,13 @@ function runNpm(args, cwd) {
 	if (result.status !== 0) throw new Error(`${path.basename(cwd)}: npm ${args.join(" ")} failed (${result.signal ?? result.status})`);
 }
 
-export function setupPlugins(root, { run = runNpm } = {}) {
+export function setupPlugins(root, { run = runNpm, ciOnly = false, sdkOnly = false, coreOnly = false } = {}) {
+	if (ciOnly && sdkOnly) throw new Error("Cannot combine --ci-only and --sdk-only");
 	const source = path.join(root, "plugins");
+	const coreIds = coreOnly ? new Set(JSON.parse(readFileSync(path.join(root, "core-plugins.json"), "utf8"))) : null;
 	const packages = readdirSync(source, { withFileTypes: true })
 		.filter(entry => entry.isDirectory())
+		.filter(entry => !coreIds || coreIds.has(entry.name))
 		.map(entry => path.join(source, entry.name))
 		.filter(directory => existsSync(path.join(directory, "package.json")))
 		.sort()
@@ -26,12 +29,23 @@ export function setupPlugins(root, { run = runNpm } = {}) {
 		});
 	for (const { directory, manifest } of packages) {
 		console.log(`[plugin-setup] ${path.basename(directory)}`);
-		if (typeof manifest.scripts?.sdk === "string") run(["run", "sdk"], directory);
-		run(["ci"], directory);
+		if (!ciOnly && typeof manifest.scripts?.sdk === "string") run(["run", "sdk"], directory);
+		if (!sdkOnly) run(["ci"], directory);
 	}
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	try { setupPlugins(path.resolve(import.meta.dirname, "..")); }
-	catch (error) { console.error("[plugin-setup]", error); process.exitCode = 1; }
+	const flags = new Set(process.argv.slice(2));
+	const known = new Set(["--ci-only", "--sdk-only", "--core-only"]);
+	for (const flag of flags) if (!known.has(flag)) {
+		console.error(`[plugin-setup] Unknown option: ${flag}`);
+		process.exit(1);
+	}
+	try {
+		setupPlugins(path.resolve(import.meta.dirname, ".."), {
+			ciOnly: flags.has("--ci-only"),
+			sdkOnly: flags.has("--sdk-only"),
+			coreOnly: flags.has("--core-only"),
+		});
+	} catch (error) { console.error("[plugin-setup]", error); process.exitCode = 1; }
 }

@@ -29,7 +29,7 @@ function resolve(value: ConfigSecret): string | undefined {
 			? env
 			: serverConfig().config.keys[value.env] ?? env;
 	}
-	if (result !== undefined && (!result || /[\r\n\x00]/.test(result))) throw new Error("Invalid custom provider authentication value");
+	if (result !== undefined && (!result || /[\r\n\x00]/.test(result))) return undefined;
 	return result;
 }
 function authentication(config: CustomProviderDefinition) {
@@ -46,7 +46,18 @@ function authentication(config: CustomProviderDefinition) {
 	if (!apiKey && !Object.keys(headers).some((name) => name.toLowerCase() === "authorization")) headers.Authorization = null;
 	return { apiKey: apiKey ?? "unused", headers };
 }
-export function customProviderIds(): string[] { return configured().map((item) => item.id); }
+const IDS_CACHE = Symbol.for("lh.customProviderIdsCache");
+type IdsCache = { stamp: string; ids: ReadonlySet<string> };
+
+export function customProviderIds(): ReadonlySet<string> {
+	const loaded = serverConfig();
+	const state = globalThis as typeof globalThis & { [IDS_CACHE]?: IdsCache };
+	const cached = state[IDS_CACHE];
+	if (cached && cached.stamp === loaded.stamp) return cached.ids;
+	const ids: ReadonlySet<string> = new Set(loaded.config.customProviders.map((item) => item.id));
+	state[IDS_CACHE] = { stamp: loaded.stamp, ids };
+	return ids;
+}
 // Expose only configured names and ids to the catalog, never endpoint or auth material.
 export function customProviderSummaries(): Array<{ id: string; name: string }> {
 	return configured().map((item) => ({ id: item.id, name: item.name ?? item.id }));
@@ -65,25 +76,113 @@ export function customProviders(): Provider[] {
 			const auth = authentication(config);
 			return auth ? { auth, source: "config file" } : undefined;
 		} } },
-		models: config.models.map((model) => ({
-			...model, name: model.name ?? model.id, provider: config.id, api: "openai-completions" as const,
-			baseUrl: config.baseUrl, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false, maxTokensField: "max_tokens" as const, ...model.compat },
-		})),
+		models: config.models.map(({ compat, ...model }) => {
+			const cleanCompat = compat
+				? Object.fromEntries(Object.entries(compat).filter(([, v]) => v !== undefined))
+				: undefined;
+			return {
+				...model, name: model.name ?? model.id, provider: config.id, api: "openai-completions" as const,
+				baseUrl: config.baseUrl, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				...(cleanCompat && Object.keys(cleanCompat).length > 0 ? { compat: cleanCompat } : {}),
+			};
+		}),
 		api: openAICompletionsApi(),
 	}));
 }
 
-// Shared process-wide queues survive HMR. Serialize whole requests (including
-// foreground requests) so background agents cannot overlap on a small endpoint.
-const QUEUES = Symbol.for("lh.customProviderQueues");
-function queues(): Map<string, Promise<void>> {
-	const state = globalThis as typeof globalThis & { [QUEUES]?: Map<string, Promise<void>> };
-	return state[QUEUES] ??= new Map();
+const DEFAULT_WAIT_TIMEOUT_MS = 60_000;
+
+class CustomProviderQueueTimeoutError extends Error {
+	constructor(providerId: string, waitTimeoutMs: number) {
+		super(`Custom provider "${providerId}" queue wait timed out after ${waitTimeoutMs}ms.`);
+		this.name = "CustomProviderQueueTimeoutError";
+	}
+}
+
+interface ProviderSemaphore {
+	active: number;
+	waiters: Array<() => void>;
+}
+
+// Shared process-wide semaphores survive HMR. Honor per-provider concurrency
+// (default 1) so small endpoints serialize while higher-capacity gateways can overlap.
+const SEMAPHORES = Symbol.for("lh.customProviderSemaphores");
+function semaphores(): Map<string, ProviderSemaphore> {
+	const state = globalThis as typeof globalThis & { [SEMAPHORES]?: Map<string, ProviderSemaphore> };
+	return state[SEMAPHORES] ??= new Map();
+}
+function providerConcurrency(providerId: string): number {
+	return configured().find((item) => item.id === providerId)?.concurrency ?? 1;
+}
+async function acquireSlot(
+	providerId: string,
+	limit: number,
+	signal: AbortSignal | undefined,
+	waitTimeoutMs: number,
+): Promise<void> {
+	signal?.throwIfAborted();
+	const map = semaphores();
+	let sem = map.get(providerId);
+	if (!sem) {
+		sem = { active: 0, waiters: [] };
+		map.set(providerId, sem);
+	}
+	if (sem.active < limit) {
+		sem.active++;
+		return;
+	}
+	await new Promise<void>((resolve, reject) => {
+		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const cleanup = () => {
+			if (timer !== undefined) clearTimeout(timer);
+			if (cancel) signal?.removeEventListener("abort", cancel);
+			const idx = sem!.waiters.indexOf(grant);
+			if (idx !== -1) sem!.waiters.splice(idx, 1);
+		};
+		const grant = () => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			sem!.active++;
+			resolve();
+		};
+		const cancel = signal ? () => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			reject(signal.reason);
+		} : undefined;
+		if (signal && cancel) signal.addEventListener("abort", cancel, { once: true });
+		if (waitTimeoutMs > 0 && Number.isFinite(waitTimeoutMs)) {
+			timer = setTimeout(() => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				reject(new CustomProviderQueueTimeoutError(providerId, waitTimeoutMs));
+			}, waitTimeoutMs);
+		}
+		sem!.waiters.push(grant);
+	});
+}
+function releaseSlot(providerId: string): void {
+	const map = semaphores();
+	const sem = map.get(providerId);
+	if (!sem) return;
+	sem.active = Math.max(0, sem.active - 1);
+	const currentLimit = providerConcurrency(providerId);
+	while (sem.active < currentLimit && sem.waiters.length > 0) {
+		const next = sem.waiters.shift()!;
+		next();
+	}
+	if (sem.active === 0 && sem.waiters.length === 0) {
+		map.delete(providerId);
+	}
 }
 /** SDK error events are forwarded unchanged. Unexpected thrown failures retain
  * safe transport/status categories, never raw messages that may contain auth. */
 function customFailureMessage(error: unknown): string {
+	if (error instanceof CustomProviderQueueTimeoutError) return error.message;
 	const details = error && typeof error === "object" ? error as { status?: unknown; code?: unknown; cause?: { code?: unknown } } : undefined;
 	const status = details?.status;
 	if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) {
@@ -99,28 +198,17 @@ function customFailureMessage(error: unknown): string {
 	return `Custom provider request failed (${category}). Check endpoint configuration and provider integration.`;
 }
 
-export function serializedCustomStream(stream: StreamFunction): StreamFunction {
+export function serializedCustomStream(stream: StreamFunction, config?: { waitTimeoutMs?: number }): StreamFunction {
+	const waitTimeoutMs = config?.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
 	return (model, context, options) => {
 		const output = new AssistantMessageEventStream();
-		const queue = queues(), previous = queue.get(model.provider) ?? Promise.resolve();
-		// ES2023 project typings predate Promise.withResolvers.
-		let release!: () => void;
-		const held = new Promise<void>((resolve) => { release = resolve; });
-		const pending = previous.then(() => held);
-		queue.set(model.provider, pending);
 		void (async () => {
 			let terminal = false;
 			let partial: AssistantMessage | undefined;
-			let cancel: (() => void) | undefined;
+			let acquired = false;
 			try {
-				options?.signal?.throwIfAborted();
-				if (options?.signal) {
-					const signal = options.signal;
-					// Constructor form preserves compatibility with ES2023 typings.
-					const aborted = new Promise<void>((_resolve, reject) => { cancel = () => reject(signal.reason); });
-					signal.addEventListener("abort", cancel!, { once: true });
-					await Promise.race([previous, aborted]);
-				} else await previous;
+				await acquireSlot(model.provider, providerConcurrency(model.provider), options?.signal, waitTimeoutMs);
+				acquired = true;
 				options?.signal?.throwIfAborted();
 				for await (const event of stream(model, context, options)) {
 					if (event.type === "done" || event.type === "error") terminal = true;
@@ -138,9 +226,7 @@ export function serializedCustomStream(stream: StreamFunction): StreamFunction {
 					output.push({ type: "error", reason: error.stopReason as "error" | "aborted", error });
 				}
 			} finally {
-				if (cancel) options?.signal?.removeEventListener("abort", cancel);
-				release();
-				void pending.then(() => { if (queue.get(model.provider) === pending) queue.delete(model.provider); });
+				if (acquired) releaseSlot(model.provider);
 				output.end();
 			}
 		})();

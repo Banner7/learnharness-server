@@ -11,6 +11,7 @@
  * prefers-color-scheme stylesheet and a pre-paint script flips the class.
  */
 
+import { cache } from "react";
 import { effectiveColors, isBuiltinThemeId, resolveTheme, themeVars, type AppearanceSettings, type Theme, type ThemeMode } from "../core";
 import { themeStore } from "../store/themes.ts";
 import { readSettings } from "../store/settings.ts";
@@ -28,32 +29,32 @@ export interface ThemeBoot {
 	themeColor: Record<ThemeMode, string>;
 }
 
-function varsFor(theme: Theme, appearance: AppearanceSettings | undefined) {
-	return themeVars(effectiveColors(theme, appearance), theme.mode, theme.extras);
+function bootTheme(theme: Theme, appearance: AppearanceSettings | undefined) {
+	const colors = effectiveColors(theme, appearance);
+	return { vars: themeVars(colors, theme.mode, theme.extras), colors };
 }
 
 /** Read the record and selected custom file; resolve the active theme and its vars. */
-export function readThemeBoot(): ThemeBoot {
+export const readThemeBoot = cache((): ThemeBoot => {
 	const appearance = readSettings()?.appearance;
 	const id = appearance?.theme;
 	const custom = id && !isBuiltinThemeId(id) ? themeStore.readTheme(id) : null;
 	const customs = custom ? [custom] : [];
 	const theme = resolveTheme(id, customs);
 	if (theme.follows) {
-		const light = resolveTheme(id, customs, "light");
-		const dark = resolveTheme(id, customs, "dark");
+		const light = bootTheme(resolveTheme(id, customs, "light"), appearance);
+		const dark = bootTheme(resolveTheme(id, customs, "dark"), appearance);
 		return {
 			appearance,
 			theme,
 			vars: {},
-			auto: { light: varsFor(light, appearance), dark: varsFor(dark, appearance) },
+			auto: { light: light.vars, dark: dark.vars },
 			themeColor: {
-				light: effectiveColors(light, appearance).background,
-				dark: effectiveColors(dark, appearance).background,
+				light: light.colors.background,
+				dark: dark.colors.background,
 			},
 		};
 	}
-	const vars = varsFor(theme, appearance);
-	const bg = effectiveColors(theme, appearance).background;
-	return { appearance, theme, vars, auto: null, themeColor: { light: bg, dark: bg } };
-}
+	const { vars, colors } = bootTheme(theme, appearance);
+	return { appearance, theme, vars, auto: null, themeColor: { light: colors.background, dark: colors.background } };
+});

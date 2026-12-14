@@ -195,7 +195,7 @@ export function piEngineForSpec(spec: ResolvedModelSpec, cacheRetention?: () => 
 		: defaultThinkingLevel(model);
 	// Configured endpoints are often small: serialize whole requests per provider.
 	const stream = models.streamSimple.bind(models);
-	const dispatch = customProviderIds().includes(spec.provider) ? serializedCustomStream(stream) : stream;
+	const dispatch = customProviderIds().has(spec.provider) ? serializedCustomStream(stream) : stream;
 	return {
 		model,
 		level,

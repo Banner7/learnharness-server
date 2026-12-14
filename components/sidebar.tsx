@@ -27,6 +27,7 @@ import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { useSwipeReveal } from "@/components/use-swipe-reveal";
+import { useMediaQuery } from "@/components/use-media-query";
 import { shareOrDownload } from "@/components/share-file";
 
 /**
@@ -67,7 +68,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	// mismatch); the stored value and the real shape apply after mount.
 	const [desktopOpen, setDesktopOpen] = useState(false);
 	const [drawerOpen, setDrawerOpen] = useState(false);
-	const [desktop, setDesktop] = useState(true);
+	const desktop = useMediaQuery(DESKTOP_QUERY, true);
 	const [mounted, setMounted] = useState(false);
 	const pathname = usePathname();
 
@@ -76,17 +77,12 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		// Default: open (first run introduces the sidebar).
 		setDesktopOpen(stored === null ? true : stored === "1");
 		setMounted(true);
-		// No matchMedia (non-browser hosts): stay the inline column.
-		const media = window.matchMedia?.(DESKTOP_QUERY);
-		if (!media) return;
-		const onChange = () => {
-			setDesktop(media.matches);
-			setDrawerOpen(false);
-		};
-		onChange();
-		media.addEventListener("change", onChange);
-		return () => media.removeEventListener("change", onChange);
 	}, []);
+
+	// Crossing the desktop/drawer breakpoint closes any open drawer.
+	useEffect(() => {
+		setDrawerOpen(false);
+	}, [desktop]);
 
 	// The drawer is a way to get somewhere: arriving closes it.
 	useEffect(() => {
@@ -377,11 +373,11 @@ export function SessionRow({
 				data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 				className={cn(
 					"relative flex w-full select-none items-center gap-2 rounded-lg bg-background px-3 py-2 text-left [-webkit-touch-callout:none] hover:bg-accent pointer-coarse:min-h-14",
-					!swipe.dragging && "transition-[width,background-color] duration-200 motion-reduce:transition-none",
+					!swipe.dragging && "transition-[transform,background-color] duration-200 motion-reduce:transition-none",
 					active && "bg-accent",
 					kbdSelected && !active && "bg-accent/60 ring-1 ring-inset ring-border",
 				)}
-				style={swipe.offset !== 0 ? { width: `calc(100% - ${-swipe.offset}px)` } : undefined}
+				style={swipe.offset !== 0 ? { transform: `translateX(${swipe.offset}px)` } : undefined}
 			>
 				<SessionStatus busy={chat.busy || chat.compacting} />
 				<span className="min-w-0 flex-1">

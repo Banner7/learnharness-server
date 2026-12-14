@@ -12,6 +12,18 @@ core-plugins
 # Generated offline authoring-skill download (rebuilt by the build stage).
 /public/plugin-authoring/
 
+# Plugin build/install artifacts (rebuilt in builder; plugins/*/src|scripts|tests|licenses stay for authoring kit).
+plugins/*/node_modules
+plugins/*/.sdk
+plugins/*/dist
+
+# Repo-only dev/CI/docs metadata not needed in the image.
+tests/
+.github/
+AGENTS.md
+CONTRIBUTING.md
+SECURITY.md
+
 # Local environment secrets; example templates may be committed.
 .env
 .env.*

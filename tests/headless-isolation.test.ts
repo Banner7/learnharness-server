@@ -5,8 +5,15 @@
  * they run. The helper's page is reused, so the filter must come off again.
  */
 import assert from "node:assert/strict";
+import os from "node:os";
 import { describe, it } from "node:test";
-import { isIsolatedPageRequestAllowed, loadIsolatedPage } from "../src/agent/subagents/headless.ts";
+import {
+	HEADLESS_CHROME_ARGS,
+	headlessChromeEnv,
+	isIsolatedPageRequestAllowed,
+	isPrivateNetworkHost,
+	loadIsolatedPage,
+} from "../src/agent/subagents/headless.ts";
 
 type RequestHandler = (request: unknown) => void;
 
@@ -79,6 +86,81 @@ describe("isolated page request filter", () => {
 		]) {
 			assert.equal(isIsolatedPageRequestAllowed(url), false, url);
 		}
+	});
+});
+
+describe("isPrivateNetworkHost", () => {
+	it("blocks IPv4 loopback, private, link-local, and CGNAT ranges while allowing public IPv4", () => {
+		for (const host of [
+			"127.0.0.1",
+			"0.0.0.0",
+			"10.0.0.1",
+			"172.16.0.1",
+			"192.168.1.1",
+			"100.64.0.1",
+			"100.127.255.254",
+			"169.254.169.254",
+		]) {
+			assert.equal(isPrivateNetworkHost(host), true, host);
+		}
+		for (const host of ["1.1.1.1", "8.8.8.8", "172.32.0.1", "100.128.0.1"]) {
+			assert.equal(isPrivateNetworkHost(host), false, host);
+		}
+	});
+
+	it("blocks IPv6 loopback, ULA, link-local, short-group, and 6to4 while allowing valid global unicast", () => {
+		for (const host of [
+			"[::1]",
+			"[fc00::1]",
+			"[fd12:3456::1]",
+			"[fe80::1]",
+			"[2:1::1]",
+			"[3:0::1]",
+			"[2002:7f00:1::]",
+			"[2002:0a00:0001::1]",
+		]) {
+			assert.equal(isPrivateNetworkHost(host), true, host);
+		}
+		for (const host of ["[2606:4700::1]", "[2001:4860:4860::8888]", "[3fff::1]"]) {
+			assert.equal(isPrivateNetworkHost(host), false, host);
+		}
+	});
+
+	it("blocks single-label, .ts.net, .local, and .internal names while allowing public domains", () => {
+		for (const host of ["localhost", "redis", "box.ts.net", "nas.local", "host.docker.internal", "app.localhost"]) {
+			assert.equal(isPrivateNetworkHost(host), true, host);
+		}
+		for (const host of ["cdn.jsdelivr.net", "example.com"]) {
+			assert.equal(isPrivateNetworkHost(host), false, host);
+		}
+	});
+});
+
+describe("headless Chrome launch hardening", () => {
+	it("includes required sandbox and WebRTC flags in HEADLESS_CHROME_ARGS", () => {
+		assert.ok(HEADLESS_CHROME_ARGS.includes("--no-sandbox"));
+		assert.ok(HEADLESS_CHROME_ARGS.includes("--disable-gpu"));
+		assert.ok(HEADLESS_CHROME_ARGS.includes("--disable-dev-shm-usage"));
+		assert.ok(HEADLESS_CHROME_ARGS.includes("--webrtc-ip-handling-policy=disable_non_proxied_udp"));
+	});
+
+	it("scrubs secrets from headlessChromeEnv while preserving PATH, LANG, HOME, and TMPDIR", () => {
+		const env = headlessChromeEnv({
+			PATH: "/usr/bin",
+			LANG: "en_US.UTF-8",
+			ANTHROPIC_API_KEY: "sk-ant-secret",
+			LH_GATE_TOKEN: "gate-secret",
+			HOME: "/home/user",
+			NODE_ENV: "test",
+		});
+		assert.deepEqual(env, {
+			PATH: "/usr/bin",
+			HOME: os.tmpdir(),
+			TMPDIR: os.tmpdir(),
+			LANG: "en_US.UTF-8",
+		});
+		assert.equal("ANTHROPIC_API_KEY" in env, false);
+		assert.equal("LH_GATE_TOKEN" in env, false);
 	});
 });
 

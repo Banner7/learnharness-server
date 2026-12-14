@@ -21,7 +21,7 @@ function catalogModel(id: string, custom: ReadonlySet<string>) {
 /** A pricing function with the custom-provider ids read once: folds over
  *  many calls (a session, the graph's cost summary) use one of these. */
 export function costFunction(): (call: Partial<CallUsage>, modelId: string) => number | null {
-	const custom = new Set(customProviderIds());
+	const custom = customProviderIds();
 	return (call, modelId) => priceCall(call, modelId, custom);
 }
 
@@ -61,7 +61,7 @@ export function jobCost(job: Pick<JobRecord, "usage">): number | null {
 	const usage = job.usage;
 	if (!usage || usage.steps < 1) return null;
 	const hasCalls = usage.calls?.length === usage.steps;
-	const custom = new Set(customProviderIds());
+	const custom = customProviderIds();
 	if (!hasCalls && usage.steps > 1 && catalogModel(usage.model, custom)?.cost.tiers?.length) return null;
 	return foldJobCost(job, (call, modelId) => priceCall(call, modelId, custom));
 }

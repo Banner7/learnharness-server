@@ -8,7 +8,7 @@
  * dialog only mounts it inside a SettingsSection.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { LibrarySettings, LibraryStatus, MissingVaultNote } from "@/src/core";
 import { Button } from "@/components/ui/button";
 import { useServerEvent } from "@/components/server-events";
@@ -28,6 +28,8 @@ export function LibrarySection() {
 	const [error, setError] = useState<string | null>(null);
 	const [confirming, setConfirming] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState(false);
+	const lastMissingCount = useRef<number | null>(null);
+	const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	const refresh = useCallback(async () => {
 		const response = await fetch("/api/library", { cache: "no-store" }).catch(() => null);
@@ -35,12 +37,32 @@ export function LibrarySection() {
 		const next = await response.json() as LibraryStatus;
 		setLoadFailed(false);
 		setStatus(next);
-		if (next.missing === 0) { setMissing([]); return; }
+		if (next.missing === 0) {
+			lastMissingCount.current = 0;
+			setMissing([]);
+			return;
+		}
+		if (lastMissingCount.current === next.missing) return;
 		const list = await fetch("/api/library/missing", { cache: "no-store" }).catch(() => null);
-		if (list?.ok) setMissing((await list.json() as { notes: MissingVaultNote[] }).notes);
+		if (list?.ok) {
+			const notes = (await list.json() as { notes: MissingVaultNote[] }).notes;
+			lastMissingCount.current = next.missing;
+			setMissing(notes);
+		}
 	}, []);
-	useEffect(() => { void refresh(); }, [refresh]);
-	useServerEvent("sources-changed", () => { void refresh(); });
+	useEffect(() => {
+		void refresh();
+		return () => {
+			if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
+		};
+	}, [refresh]);
+	useServerEvent("sources-changed", () => {
+		if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
+		refreshTimer.current = setTimeout(() => {
+			refreshTimer.current = null;
+			void refresh();
+		}, 250);
+	});
 
 	const syncNow = async () => {
 		setError(null);
@@ -69,12 +91,17 @@ export function LibrarySection() {
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ ids }),
 			}).catch(() => null);
-			if (!response?.ok) setError(await readError(response, "Could not delete the notes."));
-			else setMissing((await response.json() as { notes: MissingVaultNote[] }).notes);
+			if (!response?.ok) {
+				setError(await readError(response, "Could not delete the notes."));
+			} else {
+				const notes = (await response.json() as { notes: MissingVaultNote[] }).notes;
+				lastMissingCount.current = notes.length;
+				setMissing(notes);
+				setStatus((prev) => prev ? { ...prev, missing: notes.length } : prev);
+			}
 		} finally {
 			setDeleting(false);
 			setConfirming(null);
-			void refresh();
 		}
 	};
 

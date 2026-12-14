@@ -401,16 +401,39 @@ export function detachSourceTraces(graphStore: GraphStore, sourceId: string): Se
  * Returns how many nodes died. */
 export function pruneDetachedNodes(graphStore: GraphStore, candidates: ReadonlySet<string>): number {
 	if (candidates.size === 0) return 0;
-	// One ledger read finds the orphans; the loop below has no await, so no
-	// writer can re-link one between this check and its deletion.
+	const nodeLines = graphStore.readNodes();
 	const supported = new Set<string>();
 	const present = new Set<string>();
-	for (const line of graphStore.readNodes()) {
+	for (const line of nodeLines) {
 		if (!candidates.has(line.id)) continue;
 		present.add(line.id);
 		if (line.provenance.length > 0) supported.add(line.id);
 	}
-	let removed = 0;
-	for (const id of present) if (!supported.has(id) && deleteNodeTraces(graphStore, id)) removed++;
-	return removed;
+	const dead = new Set<string>();
+	for (const id of present) if (!supported.has(id)) dead.add(id);
+	if (dead.size === 0) return 0;
+
+	const outNodes = nodeLines.filter((line) => !dead.has(line.id));
+	const chainLines = graphStore.readChains();
+	const outChains = chainLines.filter(
+		(line) => !dead.has(line.conclusion) && !line.premises.some((premise) => dead.has(premise)),
+	);
+	graphStore.rewriteLedgers({
+		nodes: outNodes,
+		...(outChains.length !== chainLines.length ? { chains: outChains } : {}),
+	});
+
+	const deadChainIds = new Set(
+		chainLines
+			.filter((line) => !outChains.includes(line))
+			.map((line) => line.id),
+	);
+	const positions = graphStore.readPositions();
+	const prunedPositions = Object.fromEntries(
+		Object.entries(positions).filter(([id]) => !dead.has(id) && !deadChainIds.has(id)),
+	);
+	if (Object.keys(prunedPositions).length !== Object.keys(positions).length) {
+		graphStore.writePositions(prunedPositions);
+	}
+	return dead.size;
 }

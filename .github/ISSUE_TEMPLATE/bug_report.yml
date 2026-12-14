@@ -47,7 +47,7 @@ body:
     id: provider_model
     attributes:
       label: Provider and model (if relevant)
-      description: Include the provider, model and key source (environment, auth.json, custom provider or Claude Code) if relevant. Do not include any keys or tokens.
+      description: Include the provider, model and key source (environment, config.json, custom provider or Claude Code) if relevant. Do not include any keys or tokens.
     validations:
       required: false
   - type: textarea

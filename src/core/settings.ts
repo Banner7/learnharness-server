@@ -680,7 +680,7 @@ function sanitizeCompaction(raw: Record<string, unknown>): CompactionSettings {
 	return out;
 }
 
-const DEAD_SETTINGS_KEYS: Record<string, true> = { chat: true, general: true, customProvider: true, claudeCode: true };
+const DEAD_SETTINGS_KEYS: Record<string, true> = { chat: true, general: true, customProvider: true, claudeCode: true, dictation: true };
 
 /**
  * Coerce arbitrary JSON (disk file, network body) into a valid delta record:

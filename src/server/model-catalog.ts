@@ -159,7 +159,7 @@ function keyedProviderIds(providers: readonly CatalogProvider[] = catalogProvide
 
 /** Project one catalog model to the client DTO. */
 export function toModelDto(model: Model<Api>): ModelDto {
-	return modelDto(model, new Set(customProviderIds()));
+	return modelDto(model, customProviderIds());
 }
 
 /** toModelDto with the custom-provider ids read once by the caller (the
@@ -192,12 +192,20 @@ function modelDto(model: Model<Api>, custom: ReadonlySet<string>): ModelDto {
  *  server-side through this. No hardcoded fallback exists anywhere:
  *  a model missing here reads limit-null (usage-only, honest render). */
 export function catalogContextLimits(): Map<string, number> {
-	const keyed = keyedProviderIds();
+	const models = piModels();
+	const key = keySnapshot();
+	const custom = customProviderIds();
 	const index = new Map<string, number>();
-	for (const provider of piModels().getProviders()) {
-		if (!keyed.has(provider.id) || provider.id === CLAUDE_CODE_PROVIDER) continue;
-		for (const model of piModels().getModels(provider.id)) {
-			index.set(`${provider.id}:${model.id}`, model.contextWindow);
+	for (const p of AUTH_PROVIDER_KEYS) {
+		if (key(p.envVar) === undefined && (p.legacyEnvVar === undefined || key(p.legacyEnvVar) === undefined)) continue;
+		for (const model of models.getModels(p.id)) {
+			index.set(`${p.id}:${model.id}`, model.contextWindow);
+		}
+	}
+	for (const id of custom) {
+		if (!customProviderPresent(id)) continue;
+		for (const model of models.getModels(id)) {
+			index.set(`${id}:${model.id}`, model.contextWindow);
 		}
 	}
 	return index;
@@ -210,7 +218,7 @@ export function catalogContextLimits(): Map<string, number> {
 export function modelCatalog(): ModelCatalogResponse {
 	const providers = catalogProviders();
 	const keyed = keyedProviderIds(providers);
-	const custom = new Set(customProviderIds());
+	const custom = customProviderIds();
 	const models = piModels()
 		.getProviders()
 		.filter((p) => keyed.has(p.id))

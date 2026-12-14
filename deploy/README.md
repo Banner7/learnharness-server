@@ -1,6 +1,6 @@
 # LearnHarness — container deployment
 
-Build and run the v0.2.2 server (Next.js standalone) in a container, behind an
+Build and run the v0.2.6 server (Next.js standalone) in a container, behind an
 authenticated reverse proxy (e.g. Tailscale Serve). The app's own access gate
 is fail-closed: without the gate variables configured, **every request is
 refused**, which is the intended safety property for a public deployment.
@@ -12,7 +12,7 @@ refused**, which is the intended safety property for a public deployment.
 ## Build
 
 ```sh
-docker build -t learnharness:0.2.2 .
+docker build -t learnharness:0.2.6 .
 ```
 
 The build runs `npm ci` → `npm run plugins:setup` → `npm run build` (core
@@ -140,12 +140,12 @@ The runtime image contains:
   `/opt/chrome-headless-shell-linux64/` (`CHROME_PATH`), with its shared
   libraries, CA roots, and `fonts-dejavu-core` + `fontconfig-config` so
   resvg/Skia render figure text.
-- `python3` and `node` for the Coding Questions plugin's test programs.
+- `node` for Node-based plugin backends (e.g. Coding Questions if enabled and configured for Node).
 - `node:22-bookworm-slim` base, running as the non-root `node` user (uid 1000).
 
-The image is **amd64-only** (headless-shell constraint). `python3` adds
-roughly 50 MB; if coding questions are disabled, it can be dropped from the
-`Dockerfile` apt list.
+The image is **amd64-only** (headless-shell constraint). `python3` is omitted
+from the runtime image to save ~35–50 MB (Coding Questions is disabled by
+default).
 
 ## Volumes
 
@@ -233,6 +233,5 @@ exercise through the real proxy.
 
 ## Maintenance
 
-- The headless-shell version/sha pin is inherited from the prior fork; bump
-  `CHROME_HEADLESS_SHELL_VERSION` and `CHROME_HEADLESS_SHELL_SHA256` together
-  when refreshing Chrome.
+- Bump `CHROME_HEADLESS_SHELL_VERSION` and `CHROME_HEADLESS_SHELL_SHA256`
+  together when refreshing Chrome.

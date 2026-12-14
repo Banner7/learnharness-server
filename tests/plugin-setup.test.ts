@@ -60,3 +60,23 @@ test("plugin setup stops at a failed locked install", () => {
 		assert.deepEqual(calls, [["ci"]]);
 	});
 });
+
+test("plugin setup supports ciOnly, sdkOnly, and coreOnly options", () => {
+	fixture((root, plugin) => {
+		plugin("a-core", true); plugin("b-extra", true);
+		writeFileSync(path.join(root, "core-plugins.json"), JSON.stringify(["a-core"]));
+
+		const ciCalls: { args: string[]; cwd: string }[] = [];
+		setupPlugins(root, { ciOnly: true, coreOnly: true, run: (args: string[], cwd: string) => { ciCalls.push({ args, cwd }); } });
+		assert.deepEqual(ciCalls, [{ args: ["ci"], cwd: path.join(root, "plugins", "a-core") }]);
+
+		const sdkCalls: { args: string[]; cwd: string }[] = [];
+		setupPlugins(root, { sdkOnly: true, run: (args: string[], cwd: string) => { sdkCalls.push({ args, cwd }); } });
+		assert.deepEqual(sdkCalls, [
+			{ args: ["run", "sdk"], cwd: path.join(root, "plugins", "a-core") },
+			{ args: ["run", "sdk"], cwd: path.join(root, "plugins", "b-extra") },
+		]);
+
+		assert.throws(() => setupPlugins(root, { ciOnly: true, sdkOnly: true }), /Cannot combine/);
+	});
+});

@@ -718,9 +718,21 @@ export function recoverStaleJobs(): void {
 	s.lastSweepAt = now;
 	try {
 		// One jobs-directory pass; a job whose chat is gone is skipped.
+		// Fall back to a memoized getChat() when a chatId is absent from
+		// listChats(), so an unprojectable chat record never loses recovery.
 		const chats = new Set(stores.chatStore.listChats().map((chat) => chat.id));
+		const chatExists = new Map<string, boolean>();
+		const hasChat = (chatId: string): boolean => {
+			if (chats.has(chatId)) return true;
+			let exists = chatExists.get(chatId);
+			if (exists === undefined) {
+				exists = stores.chatStore.getChat(chatId) !== null;
+				chatExists.set(chatId, exists);
+			}
+			return exists;
+		};
 		for (const job of stores.jobStore.listAllJobs()) {
-			if (!chats.has(job.chatId)) continue;
+			if (!hasChat(job.chatId)) continue;
 			if (isJobLive(job.id)) continue; // never re-run beside live computation
 			if (isTurnRunning(job.chatId)) continue;
 			const recovered = normalizeLegacyResult(job);

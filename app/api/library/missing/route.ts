@@ -21,12 +21,12 @@ export async function DELETE(request: Request) {
 		return Response.json({ error: "ids must be a non-empty list of source IDs." }, { status: 400 });
 	}
 	try {
-		return Response.json({ notes: await deleteMissingVaultNotes([...new Set(ids as string[])]) });
+		const notes = await deleteMissingVaultNotes([...new Set(ids as string[])]);
+		emit("sources-changed", {}); emit("activity-changed", {});
+		return Response.json({ notes });
 	} catch (error) {
 		if (error instanceof SourceDeletionError) return Response.json({ error: error.message, code: error.code }, { status: error.status });
 		console.error("[vault] missing-note deletion failed:", error);
 		return Response.json({ error: "Could not finish the deletion. Some notes may already have been removed; refresh or retry." }, { status: 500 });
-	} finally {
-		emit("sources-changed", {}); emit("activity-changed", {});
 	}
 }

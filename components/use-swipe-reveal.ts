@@ -18,8 +18,20 @@ export function useSwipeReveal(open: boolean, onOpenChange: (open: boolean) => v
 	const gesture = useRef<Gesture | null>(null);
 	const suppressClick = useRef(false);
 	const clearSuppressionTimer = useRef<number | undefined>(undefined);
+	const rafRef = useRef<number | null>(null);
+	const pendingOffsetRef = useRef<number | null>(null);
+
+	const cancelPendingFrame = () => {
+		if (rafRef.current !== null && typeof cancelAnimationFrame === "function") {
+			cancelAnimationFrame(rafRef.current);
+		}
+		rafRef.current = null;
+		pendingOffsetRef.current = null;
+	};
+
 	useEffect(() => () => {
 		clearTimeout(clearSuppressionTimer.current);
+		cancelPendingFrame();
 	}, []);
 	const offset = dragOffset ?? (open ? -REVEAL_WIDTH : 0);
 
@@ -28,6 +40,7 @@ export function useSwipeReveal(open: boolean, onOpenChange: (open: boolean) => v
 		clearTimeout(clearSuppressionTimer.current);
 		clearSuppressionTimer.current = undefined;
 		suppressClick.current = false;
+		cancelPendingFrame();
 		if ((event.pointerType !== "touch" && event.pointerType !== "pen") || !event.isPrimary) return;
 		gesture.current = {
 			pointerId: event.pointerId,
@@ -50,12 +63,27 @@ export function useSwipeReveal(open: boolean, onOpenChange: (open: boolean) => v
 			event.currentTarget.setPointerCapture(event.pointerId);
 		}
 		suppressClick.current = true;
-		setDragOffset(Math.max(-REVEAL_WIDTH, Math.min(0, current.startOffset + dx)));
+		const nextOffset = Math.max(-REVEAL_WIDTH, Math.min(0, current.startOffset + dx));
+		if (typeof requestAnimationFrame !== "function") {
+			setDragOffset(nextOffset);
+			return;
+		}
+		pendingOffsetRef.current = nextOffset;
+		if (rafRef.current === null) {
+			rafRef.current = requestAnimationFrame(() => {
+				rafRef.current = null;
+				if (pendingOffsetRef.current !== null) {
+					setDragOffset(pendingOffsetRef.current);
+					pendingOffsetRef.current = null;
+				}
+			});
+		}
 	};
 
 	const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
 		const current = gesture.current;
 		if (!current || current.pointerId !== event.pointerId) return;
+		cancelPendingFrame();
 		if (current.direction === "horizontal") {
 			const dx = event.clientX - current.startX;
 			const finalOffset = Math.max(-REVEAL_WIDTH, Math.min(0, current.startOffset + dx));
@@ -76,6 +104,7 @@ export function useSwipeReveal(open: boolean, onOpenChange: (open: boolean) => v
 
 	const onPointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
 		if (gesture.current?.pointerId !== event.pointerId) return;
+		cancelPendingFrame();
 		if (event.currentTarget.hasPointerCapture(event.pointerId)) {
 			event.currentTarget.releasePointerCapture(event.pointerId);
 		}

@@ -43,16 +43,16 @@ import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 // without importing this store-backed module into the agent layer.
 import { authEnvRecord as boot } from "../core/auth-env.ts";
 
-/** Has this process taken its real-env snapshot yet (HMR re-imports share
- *  the globalThis record, so a module-level flag may re-snapshot: harmless,
- *  names this module set are excluded via fillGap). */
-let snapshotted = false;
-
-/** The removed in-app custom provider's key name, as copied from upstream
- *  auth.json files. */
-const UPSTREAM_CUSTOM_KEY = "CUSTOM_OPENAI_API_KEY";
-function isFossil(name: string): boolean {
-	return name.startsWith("__") || name === UPSTREAM_CUSTOM_KEY;
+/** Process-wide sync state anchored on globalThis so multiple route
+ *  bundles share one snapshot and last-sync cache. */
+const SYNC_STATE_KEY = Symbol.for("lh.keysSyncState");
+interface KeysSyncState {
+	snapshotted: boolean;
+	lastSync: { stamp: string; names: string[]; values: (string | undefined)[] } | undefined;
+}
+function syncState(): KeysSyncState {
+	const g = globalThis as Record<symbol, KeysSyncState | undefined>;
+	return g[SYNC_STATE_KEY] ??= { snapshotted: false, lastSync: undefined };
 }
 
 /** Every pi-ai provider that takes a plain key ({id, envVar, label} —
@@ -80,16 +80,10 @@ function fileKeys(): Record<string, string> {
  * reflections whose value changed, and fills file vars unset in the env.
  * Real env vars are never touched.
  */
-/** What the last full sync saw: the config stamp, and the env value of every
- *  managed name right after it. Unchanged on the next call means the sync
- *  would be a no-op; any change to a managed variable (set, unset, edited by
- *  anyone) or to the config file forces the full pass, so the precedence
- *  rules below are always applied to the current state. */
-let lastSync: { stamp: string; names: string[]; values: (string | undefined)[] } | undefined;
-
 export function initAuthEnv(): void {
 	const loaded = configStore.read();
-	if (lastSync && lastSync.stamp === loaded.stamp && lastSync.names.every((name, i) => process.env[name] === lastSync!.values[i])) return;
+	const state = syncState();
+	if (state.lastSync && state.lastSync.stamp === loaded.stamp && state.lastSync.names.every((name, i) => process.env[name] === state.lastSync!.values[i])) return;
 	const record = boot();
 	const known = new Set<string>([
 		...AUTH_KEYS.map((k) => k.id),
@@ -102,15 +96,14 @@ export function initAuthEnv(): void {
 	// Only key-shaped names are mirrored: the file must never set gate config
 	// (LH_*), runtime switches (NODE_OPTIONS) or PATH/HOME. Other entries stay
 	// in the file and show as status rows, but never reach process.env.
-	// Upstream fossils (`__*` bindings, CUSTOM_OPENAI_API_KEY from the removed
-	// in-app custom provider) are never mirrored.
+	// Internal `__*` entries are never mirrored.
 	const fileVars = Object.fromEntries(Object.entries(loaded.config.keys).filter(([name]) =>
-		!name.startsWith("LH_") && !name.startsWith("NODE_") && !isFossil(name) &&
+		!name.startsWith("LH_") && !name.startsWith("NODE_") && !name.startsWith("__") &&
 		(known.has(name) || /_(?:API_KEY|TOKEN|SECRET)$/.test(name))));
 	const managed = new Set<string>([...Object.keys(fileVars), ...known]);
-	if (!snapshotted) {
+	if (!state.snapshotted) {
 		// First sync in this process: what's already in the env is REAL env.
-		snapshotted = true;
+		state.snapshotted = true;
 		for (const name of managed) {
 			if (process.env[name] !== undefined && !record.fillGap.has(name)) record.realEnv.add(name);
 		}
@@ -132,7 +125,7 @@ export function initAuthEnv(): void {
 		}
 	}
 	const names = [...new Set([...managed, ...record.fillGap])];
-	lastSync = { stamp: loaded.stamp, names, values: names.map((name) => process.env[name]) };
+	state.lastSync = { stamp: loaded.stamp, names, values: names.map((name) => process.env[name]) };
 }
 
 /**
@@ -146,10 +139,10 @@ function resolveKeyStatuses(
 	/** The model-provider env vars (provider-keys interlude): PRESENT ones
 	 *  join the status rows — absent ones never spam (the `providers` list
 	 *  carries their labels). Curated keys always get rows, present or not. */
-	providerEnvVars: ReadonlySet<string> = new Set(),
+	providerEnvVars: ReadonlySet<string>,
 	/** Names whose values may be arbitrarily short (custom provider
 	 *  secrets): listed, but no key characters returned. */
-	opaqueEnvVars: ReadonlySet<string> = new Set(),
+	opaqueEnvVars: ReadonlySet<string>,
 ): AuthKeyStatus[] {
 	const ids = new Set<string>([...AUTH_KEYS.map((k) => k.id), ...Object.keys(fileVars)]);
 	for (const envVar of providerEnvVars) {
@@ -182,17 +175,14 @@ function resolveKeyStatuses(
 export function keyStatuses(): AuthKeyStatus[] {
 	initAuthEnv();
 	const custom = new Set(customProviderEnvVars());
-	// Internal `__*` entries are not keys: never listed. The upstream custom
-	// key is listed fully redacted, like custom provider secrets.
+	// Internal `__*` entries are not keys: never listed.
 	const fileVars = Object.fromEntries(Object.entries(fileKeys()).filter(([name]) => !name.startsWith("__")));
 	// The env view holds only names the mirror may manage: a file key named
 	// LH_WEB_ACCESS_TOKEN (say) must not reveal the real variable's suffix.
 	const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("LH_") && !name.startsWith("NODE_")));
-	return resolveKeyStatuses(fileVars, env, boot().realEnv, new Set([...AUTH_PROVIDER_ENV_VARS, ...custom]), new Set([...custom, UPSTREAM_CUSTOM_KEY]));
+	return resolveKeyStatuses(fileVars, env, boot().realEnv, new Set([...AUTH_PROVIDER_ENV_VARS, ...custom]), custom);
 }
 
-/** The live value for one var, env-first (the env-wins rule) — the canonical
- *  read for consumers that don't live behind the @/src/server barrel. */
 /** keyValue for many lookups: one sync and one config read, then plain
  *  lookups (the providers surface asks for ~35 keys at once). */
 export function keySnapshot(): (id: string) => string | undefined {
@@ -201,6 +191,8 @@ export function keySnapshot(): (id: string) => string | undefined {
 	return (id) => process.env[id] ?? keys[id];
 }
 
+/** The live value for one var, env-first (the env-wins rule) — the canonical
+ *  read for consumers that don't live behind the @/src/server barrel. */
 export function keyValue(id: string): string | undefined {
 	initAuthEnv();
 	return process.env[id] ?? fileKeys()[id];
@@ -217,7 +209,7 @@ export function keyValue(id: string): string | undefined {
  * settings) is never present, so admission refuses it with the setup
  * envelope instead of failing later in the catalog lookup. */
 export function providerKeyPresent(provider: string): boolean {
-	if (customProviderIds().includes(provider)) return customProviderPresent(provider);
+	if (customProviderIds().has(provider)) return customProviderPresent(provider);
 	// Explicit opt-in + installation only, never authentication readiness.
 	// Consulted at admission, not inside already-running agent loops.
 	if (provider === CLAUDE_CODE_PROVIDER) return claudeCodeAvailable();

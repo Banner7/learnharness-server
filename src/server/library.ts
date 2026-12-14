@@ -8,6 +8,7 @@ import { ModelsNotConfiguredError, ProviderKeyMissingError } from "../core/setti
 import { ExtractionStageUnavailableError } from "../agent/subagents/extraction.ts";
 import { vaultEntryState, type LibraryStatus, type MissingVaultNote } from "../core/vault-sync.ts";
 import { extraction } from "./chat-handler.ts";
+import { graphRevision } from "./graph.ts";
 import { deleteSources, SourceDeletionError } from "./source-deletion.ts";
 import { stores } from "./stores.ts";
 import { hashVaultNote, libraryPreferences, MAX_VAULT_NOTE_BYTES, readLibrarySettings, syncVault } from "./vault.ts";
@@ -31,21 +32,44 @@ const followed = (): NotesSource[] => stores.graphStore.readSources().filter((s)
 const vaultNoteWaiting = (s: NotesSource): boolean =>
 	!!s.vault && !s.vault.missingSince && s.vault.contentHash !== s.vault.extractedHash;
 
-let draining: Promise<void> | null = null;
-/** A Sync now that arrives while an auto drain runs widens that drain to
- *  notes still inside their quiet period (it re-checks on every pick). */
-let manualRequested = false;
-let blocked: string | null = null;
-let extracting: NotesSource | null = null;
+interface MissingNotesCache {
+	revision: number;
+	ideas: Map<string, number>;
+	only: Map<string, number>;
+	orphaned: Set<string>;
+}
+
+interface LibraryState {
+	draining: Promise<void> | null;
+	manualRequested: boolean;
+	blocked: string | null;
+	extracting: NotesSource | null;
+	followerStarted: boolean;
+	missingNotesCache?: MissingNotesCache;
+}
+
+const LIBRARY_STATE_KEY = Symbol.for("lh.libraryState");
+function libraryState(): LibraryState {
+	const g = globalThis as typeof globalThis & { [LIBRARY_STATE_KEY]?: LibraryState };
+	return g[LIBRARY_STATE_KEY] ??= {
+		draining: null,
+		manualRequested: false,
+		blocked: null,
+		extracting: null,
+		followerStarted: false,
+	};
+}
+
 const isSetupRefusal = (err: unknown): boolean =>
 	err instanceof ModelsNotConfiguredError
 	|| err instanceof ProviderKeyMissingError
 	|| err instanceof ExtractionStageUnavailableError;
 
 export function libraryStatus(): LibraryStatus {
+	const state = libraryState();
 	const sources = followed();
 	const { autoExtract, exclude } = libraryPreferences();
-	const states = sources.map((s) => vaultEntryState(s, s.id === extracting?.id, exclude));
+	const states = sources.map((s) => vaultEntryState(s, s.id === state.extracting?.id, exclude));
 	return {
 		enabled: VAULT_DIR !== null,
 		autoExtract,
@@ -53,21 +77,20 @@ export function libraryStatus(): LibraryStatus {
 		saved: readLibrarySettings() ?? {},
 		notes: sources.filter((s) => !s.vault!.missingSince).length,
 		waiting: sources.filter(vaultNoteWaiting).length,
-		missing: states.filter((state) => state === "missing").length,
-		skipped: states.filter((state) => state === "skipped").length,
-		extracting: extracting?.vault?.path ?? null,
-		draining: draining !== null,
-		blocked,
+		missing: states.filter((s) => s === "missing").length,
+		skipped: states.filter((s) => s === "skipped").length,
+		extracting: state.extracting?.vault?.path ?? null,
+		draining: state.draining !== null,
+		blocked: state.blocked,
 	};
 }
 
-/** Followed notes gone from the vault (not merely skipped), with their
- * graph impact. One pass over the merged graph: distinct source ids on a
- * node are its backing sources; a single one means the idea is its alone. */
-export function missingVaultNotes(): MissingVaultNote[] {
-	const { exclude } = libraryPreferences();
-	const missing = followed().filter((s) => vaultEntryState(s, false, exclude) === "missing");
-	if (missing.length === 0) return [];
+function missingNoteProvenance(): { ideas: Map<string, number>; only: Map<string, number>; orphaned: Set<string> } {
+	const state = libraryState();
+	const revision = graphRevision();
+	if (revision > 0 && state.missingNotesCache?.revision === revision) {
+		return state.missingNotesCache;
+	}
 	const ideas = new Map<string, number>();
 	const only = new Map<string, number>();
 	// Ideas a failed re-extraction left detached (no provenance, listed only
@@ -79,6 +102,19 @@ export function missingVaultNotes(): MissingVaultNote[] {
 		for (const id of distinct) ideas.set(id, (ideas.get(id) ?? 0) + 1);
 		if (distinct.size === 1) for (const id of distinct) only.set(id, (only.get(id) ?? 0) + 1);
 	}
+	const entry = { revision, ideas, only, orphaned };
+	state.missingNotesCache = revision > 0 ? entry : undefined;
+	return entry;
+}
+
+/** Followed notes gone from the vault (not merely skipped), with their
+ * graph impact. One pass over the merged graph: distinct source ids on a
+ * node are its backing sources; a single one means the idea is its alone. */
+export function missingVaultNotes(): MissingVaultNote[] {
+	const { exclude } = libraryPreferences();
+	const missing = followed().filter((s) => vaultEntryState(s, false, exclude) === "missing");
+	if (missing.length === 0) return [];
+	const { ideas, only, orphaned } = missingNoteProvenance();
 	return missing
 		.map((s) => {
 			const detached = [...new Set(s.vault!.detached ?? [])].filter((id) => orphaned.has(id)).length;
@@ -157,7 +193,8 @@ async function extractNote(root: string, source: NotesSource): Promise<void> {
 	// Refuse BEFORE detaching: a run that cannot start must leave the note's
 	// chains and coverage exactly as they were.
 	extraction.assertReady();
-	extracting = source;
+	const state = libraryState();
+	state.extracting = source;
 	emit("sources-changed", {});
 	try {
 		// Detach is idempotent and also covers a first run that merged some
@@ -177,7 +214,7 @@ async function extractNote(root: string, source: NotesSource): Promise<void> {
 		console.error(`[library] ${vault.path}: extraction failed: ${message}`);
 		patchVault(source.id, (v) => ({ ...v, lastError: message }));
 	} finally {
-		extracting = null;
+		state.extracting = null;
 		emit("sources-changed", {});
 	}
 }
@@ -189,8 +226,9 @@ async function extractNote(root: string, source: NotesSource): Promise<void> {
 export function drainLibrary(mode: "manual" | "auto", { scanned = false }: { scanned?: boolean } = {}): Promise<void> {
 	const root = VAULT_DIR;
 	if (!root) return Promise.resolve();
-	if (mode === "manual") manualRequested = true;
-	draining ??= (async () => {
+	const state = libraryState();
+	if (mode === "manual") state.manualRequested = true;
+	state.draining ??= (async () => {
 		try {
 			// The follower tick has just scanned: do not walk the vault twice.
 			if (!scanned) await syncVault();
@@ -198,36 +236,35 @@ export function drainLibrary(mode: "manual" | "auto", { scanned = false }: { sca
 			for (;;) {
 				const now = Date.now();
 				const next = followed().find((s) => vaultNoteWaiting(s) && !tried.has(s.id)
-					&& (manualRequested || (!s.vault!.lastError && now - Date.parse(s.vault!.changedAt) >= QUIET_MS)));
+					&& (state.manualRequested || (!s.vault!.lastError && now - Date.parse(s.vault!.changedAt) >= QUIET_MS)));
 				if (!next) return;
 				tried.add(next.id); // one attempt per note per drain: a failure must not spin
 				try {
 					await extractNote(root, next);
-					blocked = null;
+					state.blocked = null;
 				} catch (err) {
 					if (!isSetupRefusal(err)) throw err;
-					blocked = (err as Error).message;
-					console.info(`[library] sync stopped: ${blocked}`);
+					state.blocked = (err as Error).message;
+					console.info(`[library] sync stopped: ${state.blocked}`);
 					return;
 				}
 			}
 		} finally {
-			draining = null;
-			manualRequested = false;
+			state.draining = null;
+			state.manualRequested = false;
 			emit("sources-changed", {});
 		}
 	})();
-	return draining;
+	return state.draining;
 }
-
-let followerStarted = false;
 
 /** Boot hook (instrumentation.ts): an immediate scan, then a light poll;
  * auto-extract rides the poll when switched on. No-op without LH_VAULT_DIR;
  * a second call is a no-op too. */
 export function startVaultFollower(): void {
-	if (!VAULT_DIR || followerStarted) return;
-	followerStarted = true;
+	const state = libraryState();
+	if (!VAULT_DIR || state.followerStarted) return;
+	state.followerStarted = true;
 	console.info("[vault] following the configured vault folder");
 	// A failed scan or drain must log, not reject unhandled.
 	const tick = async () => {

@@ -12,6 +12,65 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze(
 
 const CROSS_ORIGIN_ERROR = "Cross-origin browser access is not allowed.";
 
+type ParsedWebAccessConfig =
+	| { ok: true; origin: URL; allowedLogins: readonly string[]; expectedBasicHeader: Buffer }
+	| { ok: false; error: string };
+
+interface WebAccessCache {
+	configuredOrigin: string | undefined;
+	token: string | undefined;
+	tailscaleUsers: string | undefined;
+	parsed: ParsedWebAccessConfig;
+}
+
+const WEB_ACCESS_CACHE = Symbol.for("lh.webAccessConfigCache");
+
+function parseWebAccessConfig(
+	configuredOrigin: string | undefined,
+	token: string | undefined,
+	tailscaleUsers: string | undefined,
+): ParsedWebAccessConfig {
+	if (!token || !/^[a-f0-9]{64}$/i.test(token) || !configuredOrigin) {
+		return { ok: false, error: "Browser access requires LH_WEB_ACCESS_TOKEN and LH_WEB_ORIGIN on the server." };
+	}
+
+	let origin: URL;
+	try {
+		origin = new URL(configuredOrigin);
+	} catch {
+		return { ok: false, error: "LH_WEB_ORIGIN must be an HTTPS origin (or HTTP loopback for local development)." };
+	}
+	const localHTTP = origin.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname);
+	if ((!localHTTP && origin.protocol !== "https:") || origin.username || origin.password ||
+		origin.pathname !== "/" || origin.search || origin.hash) {
+		return { ok: false, error: "LH_WEB_ORIGIN must be an HTTPS origin (or HTTP loopback for local development)." };
+	}
+
+	const allowedLogins = (tailscaleUsers ?? "").split(",")
+		.map((login) => login.trim().toLowerCase()).filter(Boolean);
+	const expectedBasicHeader = Buffer.from(Buffer.from(`learnharness:${token}`).toString("base64"));
+	return { ok: true, origin, allowedLogins, expectedBasicHeader };
+}
+
+function getWebAccessConfig(env: Env): ParsedWebAccessConfig {
+	const configuredOrigin = env.LH_WEB_ORIGIN;
+	const token = env.LH_WEB_ACCESS_TOKEN;
+	const tailscaleUsers = env.LH_TAILSCALE_USERS;
+	const g = globalThis as Record<symbol, WebAccessCache | undefined>;
+	const cached = g[WEB_ACCESS_CACHE];
+	if (
+		cached &&
+		cached.configuredOrigin === configuredOrigin &&
+		cached.token === token &&
+		cached.tailscaleUsers === tailscaleUsers
+	) {
+		return cached.parsed;
+	}
+	const parsed = parseWebAccessConfig(configuredOrigin, token, tailscaleUsers);
+	g[WEB_ACCESS_CACHE] = { configuredOrigin, token, tailscaleUsers, parsed };
+	return parsed;
+}
+
 /** A single-owner browser gate: an allowlisted Tailscale Serve identity, or
  *  the HTTP Basic access token. Never trusts forwarded auth. `pathname` is
  *  optional; without it every request gets the strict cross-site check. */
@@ -21,23 +80,9 @@ export function browserAccessFailure(
 	env: Env = process.env,
 	pathname?: string,
 ): AccessFailure | null {
-	const token = env.LH_WEB_ACCESS_TOKEN;
-	const configuredOrigin = env.LH_WEB_ORIGIN;
-	if (!token || !/^[a-f0-9]{64}$/i.test(token) || !configuredOrigin) {
-		return { status: 503, error: "Browser access requires LH_WEB_ACCESS_TOKEN and LH_WEB_ORIGIN on the server." };
-	}
-
-	let origin: URL;
-	try {
-		origin = new URL(configuredOrigin);
-	} catch {
-		return { status: 503, error: "LH_WEB_ORIGIN must be an HTTPS origin (or HTTP loopback for local development)." };
-	}
-	const localHTTP = origin.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname);
-	if ((!localHTTP && origin.protocol !== "https:") || origin.username || origin.password ||
-		origin.pathname !== "/" || origin.search || origin.hash) {
-		return { status: 503, error: "LH_WEB_ORIGIN must be an HTTPS origin (or HTTP loopback for local development)." };
-	}
+	const config = getWebAccessConfig(env);
+	if (!config.ok) return { status: 503, error: config.error };
+	const { origin, allowedLogins, expectedBasicHeader } = config;
 
 	// The reverse proxy must preserve the public Host. Do not accept spoofable
 	// forwarding headers or alternate origins, even with the right password.
@@ -71,8 +116,6 @@ export function browserAccessFailure(
 	// network namespace). The stock image listens on 0.0.0.0, so host
 	// processes and containers on a shared Docker network can forge it; leave
 	// LH_TAILSCALE_USERS unset unless the deployment guarantees that.
-	const allowedLogins = (env.LH_TAILSCALE_USERS ?? "").split(",")
-		.map((login) => login.trim().toLowerCase()).filter(Boolean);
 	const login = headers.get("tailscale-user-login")?.trim().toLowerCase();
 	if (login && allowedLogins.includes(login)) return null;
 
@@ -81,8 +124,7 @@ export function browserAccessFailure(
 	const supplied = headers.get("authorization");
 	const match = supplied && supplied.length < 256 ? /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(supplied) : null;
 	const actual = Buffer.from(match?.[1] ?? "");
-	const expected = Buffer.from(Buffer.from(`learnharness:${token}`).toString("base64"));
-	if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+	if (actual.length !== expectedBasicHeader.length || !timingSafeEqual(actual, expectedBasicHeader)) {
 		return { status: 401, error: "Sign in with username learnharness and the server's browser access token." };
 	}
 	return null;

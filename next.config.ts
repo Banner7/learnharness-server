@@ -46,9 +46,15 @@ const nextConfig: NextConfig = {
 	// post-trace curation in scripts/build-server.mjs (2026-10-11).
 	// Runtime dependencies' dist/ dirs stay intact, and the script guards
 	// against leaked data/keys.
+	// Note: `**/data/**/*` excludes repo `data/` from Next's JS collector, while
+	// `scripts/build-server.mjs` also refuses any `standalone/data` directory.
+	// Runtime SDK `data/` dirs are re-included via `outputFileTracingIncludes`.
+	// `sharp` / `@img` are excluded because `next/image` is not used.
 	outputFileTracingExcludes: {
 		"*": [
 			"**/data/**/*",
+			"node_modules/sharp/**",
+			"node_modules/@img/**",
 			"config.json",
 			"auth.json",
 			"chatgpt-credentials.json*",

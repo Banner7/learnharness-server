@@ -118,15 +118,43 @@ function summarize({ messages, tree: _tree, turns: _turns, extractions: _extract
 /** List summaries by file stamp (size + mtime): a record is parsed and
  *  folded again only when its file changed. This store is the only writer,
  *  and writeChat refreshes the entry itself. Ids no longer on disk are
- *  evicted on every listing. */
-const summaryCache = new Map<string, { mtimeMs: number; size: number; summary: ChatSummary | null }>();
+ *  evicted on every listing. Anchored on globalThis so Next route bundles
+ *  share one cache. */
+const SUMMARY_CACHE_KEY = Symbol.for("lh.chatSummaryCache");
+type SummaryCacheEntry = { mtimeMs: number; size: number; summary: ChatSummary };
 
-function cacheSummary(id: string, record: ChatRecord | null): ChatSummary | null {
-	let stat: fs.Stats;
-	try { stat = fs.statSync(/* turbopackIgnore: true */ chatFile(id)); }
-	catch { summaryCache.delete(id); return null; }
+function summaryCache(): Map<string, SummaryCacheEntry> {
+	const g = globalThis as typeof globalThis & { [SUMMARY_CACHE_KEY]?: Map<string, SummaryCacheEntry> };
+	return g[SUMMARY_CACHE_KEY] ??= new Map();
+}
+
+function cloneSummary(summary: ChatSummary): ChatSummary {
+	return {
+		...summary,
+		...(summary.settings
+			? {
+				settings: {
+					...summary.settings,
+					...(summary.settings.model ? { model: { ...summary.settings.model } } : {}),
+				},
+			}
+			: {}),
+	};
+}
+
+function cacheSummary(id: string, record: ChatRecord | null, stat?: fs.Stats): ChatSummary | null {
+	const cache = summaryCache();
 	const summary = record ? summarize(record) : null;
-	summaryCache.set(id, { mtimeMs: stat.mtimeMs, size: stat.size, summary });
+	if (!summary) {
+		cache.delete(id);
+		return null;
+	}
+	let resolvedStat = stat;
+	if (!resolvedStat) {
+		try { resolvedStat = fs.statSync(/* turbopackIgnore: true */ chatFile(id)); }
+		catch { cache.delete(id); return null; }
+	}
+	cache.set(id, { mtimeMs: resolvedStat.mtimeMs, size: resolvedStat.size, summary });
 	return summary;
 }
 
@@ -137,22 +165,23 @@ function listChats(): ChatSummary[] {
 			.readdirSync(/* turbopackIgnore: true */ PATHS.chats)
 			.filter((f) => f.endsWith(".json"))
 			.map((f) => f.slice(0, -5));
+		const cache = summaryCache();
 		const listed = new Set(ids);
-		for (const id of summaryCache.keys()) if (!listed.has(id)) summaryCache.delete(id);
+		for (const id of cache.keys()) if (!listed.has(id)) cache.delete(id);
 		const out: ChatSummary[] = [];
 		for (const id of ids) {
 			let summary: ChatSummary | null;
 			try {
 				const stat = fs.statSync(/* turbopackIgnore: true */ chatFile(id));
-				const cached = summaryCache.get(id);
+				const cached = cache.get(id);
 				summary = cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size
 					? cached.summary
-					: cacheSummary(id, getChat(id));
+					: cacheSummary(id, getChat(id), stat);
 			} catch {
-				summaryCache.delete(id);
+				cache.delete(id);
 				continue;
 			}
-			if (summary) out.push({ ...summary });
+			if (summary) out.push(cloneSummary(summary));
 		}
 		return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 	} catch {
@@ -244,7 +273,7 @@ function renameChat(id: string, title: string): ChatRecord {
 function deleteChat(id: string): boolean {
 	try {
 		fs.unlinkSync(chatFile(id));
-		summaryCache.delete(id);
+		summaryCache().delete(id);
 		removeLeftoverTemps(chatFile(id));
 		emit("chats-changed", {}); // only a real removal — the present-entry law
 		return true;
